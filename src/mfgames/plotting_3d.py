@@ -125,49 +125,58 @@ class MFGPlotter3D:
         slice_mesh = slice_mesh.cell_data_to_point_data(pass_cell_data=True)
 
         plotter = pv.Plotter(window_size=(1100, 750), off_screen=True)
-        plotter.add_mesh(
-            slice_mesh,
-            scalars=field,
-            cmap="viridis",
-            opacity=0.92,
-            scalar_bar_args={"title": field.replace("_", " ").title()},
-        )
-        plotter.add_mesh(
-            slice_mesh.glyph(orient="velocity", scale=False, factor=2.0),
-            color="white",
-        )
-        plotter.add_mesh(
-            pv.Box(bounds=(0.0, self.csg.Lx, 0.0, self.csg.Ly, 0.0, self.csg.Lz)),
-            style="wireframe", color="black", line_width=2.0,
-        )
-        for bounds in self.csg.get_obstacle_bounds():
-            plotter.add_mesh(pv.Box(bounds=bounds), color="dimgray", opacity=0.45)
-            plotter.add_mesh(pv.Box(bounds=bounds), style="wireframe", color="white", line_width=1.5)
+        try:
+            plotter.add_mesh(
+                slice_mesh,
+                scalars=field,
+                cmap="viridis",
+                opacity=0.92,
+                scalar_bar_args={"title": field.replace("_", " ").title()},
+            )
+            plotter.add_mesh(
+                slice_mesh.glyph(orient="velocity", scale=False, factor=2.0),
+                color="white",
+            )
+            plotter.add_mesh(
+                pv.Box(bounds=(0.0, self.csg.Lx, 0.0, self.csg.Ly, 0.0, self.csg.Lz)),
+                style="wireframe",
+                color="black",
+                line_width=2.0,
+            )
+            for bounds in self.csg.get_obstacle_bounds():
+                plotter.add_mesh(pv.Box(bounds=bounds), color="dimgray", opacity=0.45)
+                plotter.add_mesh(
+                    pv.Box(bounds=bounds), style="wireframe", color="white", line_width=1.5
+                )
 
-        if start_pos is not None:
-            plotter.add_mesh(pv.Sphere(radius=2.0, center=start_pos), color="limegreen")
+            if start_pos is not None:
+                plotter.add_mesh(pv.Sphere(radius=2.0, center=start_pos), color="limegreen")
 
-        goal_mgr = self.state.get("goal")
-        if goal_mgr is not None and goal_mgr.Y_trajectories is not None:
-            for g_idx in range(goal_mgr.num_goals):
-                g_pt = goal_mgr.Y_trajectories[frame, g_idx]
-                is_sat = bool(goal_mgr.is_saturated[frame, g_idx])
-                color = "#ff2222" if is_sat else "#00f2fe"
-                plotter.add_mesh(pv.Sphere(radius=2.2, center=tuple(g_pt)), color=color)
-        elif goal_pos is not None:
-            plotter.add_mesh(pv.Sphere(radius=2.2, center=goal_pos), color="#00f2fe")
+            goal_mgr = self.state.get("goal")
+            if goal_mgr is not None and goal_mgr.Y_trajectories is not None:
+                for g_idx in range(goal_mgr.num_goals):
+                    g_pt = goal_mgr.Y_trajectories[frame, g_idx]
+                    is_sat = bool(goal_mgr.is_saturated[frame, g_idx])
+                    color = "#ff2222" if is_sat else "#00f2fe"
+                    plotter.add_mesh(pv.Sphere(radius=2.2, center=tuple(g_pt)), color=color)
+            elif goal_pos is not None:
+                plotter.add_mesh(pv.Sphere(radius=2.2, center=goal_pos), color="#00f2fe")
 
-        if show_centroids:
-            centroids = self.compute_centroids()
-            if len(centroids) > 1:
-                plotter.add_lines(centroids, color="orange", width=3.0)
-            plotter.add_mesh(pv.Sphere(radius=1.6, center=tuple(centroids[frame])), color="orange")
+            if show_centroids:
+                centroids = self.compute_centroids()
+                if len(centroids) > 1:
+                    plotter.add_lines(centroids, color="orange", width=3.0, connected=True)
+                plotter.add_mesh(
+                    pv.Sphere(radius=1.6, center=tuple(centroids[frame])), color="orange"
+                )
 
-        plotter.add_axes()
-        plotter.show_grid(xtitle="x (m)", ytitle="y (m)", ztitle="z (m)")
-        plotter.camera_position = "iso"
+            plotter.add_axes()
+            plotter.show_grid(xtitle="x (m)", ytitle="y (m)", ztitle="z (m)")
+            plotter.camera_position = "iso"
 
-        out_path = Path(output_file)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        plotter.screenshot(str(out_path))
-        plotter.close()
+            out_path = Path(output_file)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            plotter.screenshot(str(out_path))
+        finally:
+            plotter.close()
+            pv.close_all()

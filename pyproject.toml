@@ -1,59 +1,65 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=68.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mfgames"
-version = "0.2.1"
-description = "A Mean Field Games (MFG) library for modeling crowd flow dynamics."
+version = "0.3.0"
+description = "Generalized N-Population Numerical Mean Field Games with Major-Minor Pursuit-Evasion and 3D FEM Support"
 readme = "README.md"
-requires-python = ">=3.13, <3.15"
+requires-python = ">=3.10,<3.15"
 license = { text = "MIT" }
 authors = [
-    { name = "Your Name", email = "your.email@example.com" }
+    { name = "MFGames Research Team" }
 ]
-keywords = [
-    "mean-field-games", 
-    "pde", 
-    "optimal-control", 
-    "crowd-dynamics", 
-    "pursuit-evasion", 
-    "numba"
-]
-classifiers = [
-    "Development Status :: 4 - Beta",
-    "Intended Audience :: Science/Research",
-    "Topic :: Scientific/Engineering :: Mathematics",
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.14",
-    "License :: OSI Approved :: MIT License",
-]
-
-# Mandatory runtime dependencies required by numerics/solvers/plotting
 dependencies = [
-    "numpy>=1.26.4",
-    "scipy>=1.10.1",
-    "matplotlib>=3.11.1",
-    "numba>=0.66.0",
-    "pyyaml>=6.0.1",
-    "pillow>=9.3.0",
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "numba>=0.57.0",
+    "matplotlib>=3.7.0",
+    "pyyaml>=6.0",
+    "pillow>=9.5.0",
+    "imageio>=2.30.0",
 ]
 
-# Optional dependencies for MP4 video export or development
 [project.optional-dependencies]
-video = [
-    "imageio>=2.22.0",
-]
-dev = [
-    "pytest>=7.0",
-    "black",
+fem3d = [
+    "gmsh>=4.11.0",
+    "fenics-dolfinx>=0.8.0",
+    "ufl>=2024.1.0",
+    "mpi4py>=3.1.4",
+    "petsc4py>=3.20.0",
+    "pyvista>=0.42.0",
+    "ipywidgets>=8.0.0",
 ]
 
-# Explicit package discovery (prevents bundling 'Output', 'configs', 'args', etc.)
-[tool.setuptools.package-data]
-mfgames = ["py.typed"]
+[dependency-groups]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
+    "mypy>=1.5.0",
+    "ruff>=0.1.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["mfgames*"]
+
+[tool.setuptools.package-data]
+mfgames = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]

@@ -155,21 +155,34 @@ See Also
 - Mean Field Games theory: Lions & Lasry (2006-2007 Collège de France lectures)
 """
 
-from .geometry import MAP2PDE, create_moving_door_mask
+from .config import Options
+from .geometry import MAP2PDE
 from .objectives import Goal
-from .solvers import solveFP_2D, solveHJB_withM
-from .plotting import MFGPlotter
-from .problem import MFGSolver, MFG2PopSolver, MFGShadowLeaderSolver, Population
+from .plotting import MFGPlotter, plot_progression, plot_snapshot
+from .problem import MFG2PopSolver, MFGSolver, MFGShadowLeaderSolver, Population
 
 __all__ = [
-    "MAP2PDE",
-    "create_moving_door_mask",
-    "Goal",
-    "solveFP_2D",
-    "solveHJB_withM",
-    "MFGPlotter",
-    "Population",
     "MFGSolver",
     "MFG2PopSolver",
     "MFGShadowLeaderSolver",
+    "Population",
+    "Goal",
+    "MAP2PDE",
+    "MFGPlotter",
+    "plot_snapshot",
+    "plot_progression",
+    "Options",
 ]
+
+try:
+    from .fem_solver import MFGFEMSolver
+    from .geometry_3d import CSGDomain3D
+    from .plotting_3d import MFGPlotter3D
+except ImportError:
+    pass
+else:
+    __all__.extend([
+        "CSGDomain3D",
+        "MFGFEMSolver",
+        "MFGPlotter3D",
+    ])

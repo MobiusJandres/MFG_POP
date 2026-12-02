@@ -1,9 +1,13 @@
 """
 3D Constructive Solid Geometry (CSG) and Unstructured Mesh Utilities for FEniCSx.
 
-Provides procedural 3D domain construction via Gmsh's OpenCASCADE kernel and direct
-loading of pre-meshed .msh files into FEniCSx (dolfinx) distributed meshes.
+Builds 3D air-domain tetrahedral meshes with subtracted solid obstacles (such as
+buildings or structural blocks) via Gmsh OpenCASCADE, or loads existing `.msh`
+files into `dolfinx` distributed meshes, and constructs normalized 3D Gaussian
+initial density fields.
 """
+
+from __future__ import annotations
 
 from pathlib import Path
 import numpy as np
@@ -18,8 +22,21 @@ class CSGDomain3D:
     """
     3D volumetric domain generator and FEniCSx mesh wrapper.
 
-    Constructs a bounded 3D air volume with subtracted solid box obstacles
-    (e.g., urban skyscrapers or indoor pillars) or loads an existing Gmsh .msh file.
+    Parameters
+    ----------
+    bounds : tuple of (float, float, float)
+        Outer air-box dimensions `(Lx, Ly, Lz)` in meters starting at `(0, 0, 0)`.
+    obstacles : list of tuple of (float, float, float, float, float, float), optional
+        Solid box obstacles defined as `(x0, y0, z0, dx, dy, dz)` subtracted from
+        the outer air volume.
+    mesh_size_min : float
+        Minimum tetrahedral element size near obstacle/boundary surfaces.
+    mesh_size_max : float
+        Maximum tetrahedral element size in open air.
+    msh_filepath : str or Path, optional
+        Path to a pre-generated Gmsh `.msh` file to load instead of meshing.
+    comm : MPI.Comm
+        MPI communicator used by `dolfinx` (defaults to `MPI.COMM_WORLD`).
     """
 
     def __init__(
@@ -30,27 +47,11 @@ class CSGDomain3D:
         mesh_size_max: float = 10.0,
         msh_filepath: str | Path | None = None,
         comm: MPI.Comm = MPI.COMM_WORLD,
-    ):
-        """
-        Parameters
-        ----------
-        bounds : tuple of (Lx, Ly, Lz)
-            Dimensions of the outer bounding box in meters.
-        obstacles : list of tuples, optional
-            List of obstacle boxes specified as (x0, y0, z0, dx, dy, dz).
-        mesh_size_min : float
-            Minimum tetrahedral element size near obstacles.
-        mesh_size_max : float
-            Maximum tetrahedral element size in open space.
-        msh_filepath : str or Path, optional
-            If provided and exists, loads the pre-generated Gmsh .msh file directly.
-        comm : MPI.Comm
-            MPI communicator for distributed FEniCSx mesh partitioning.
-        """
-        self.Lx, self.Ly, self.Lz = bounds
-        self.obstacles = obstacles if obstacles is not None else []
-        self.mesh_size_min = mesh_size_min
-        self.mesh_size_max = mesh_size_max
+    ) -> None:
+        self.Lx, self.Ly, self.Lz = (float(bounds[0]), float(bounds[1]), float(bounds[2]))
+        self.obstacles = list(obstacles) if obstacles is not None else []
+        self.mesh_size_min = float(mesh_size_min)
+        self.mesh_size_max = float(mesh_size_max)
         self.msh_filepath = Path(msh_filepath) if msh_filepath is not None else None
         self.comm = comm
 
@@ -60,7 +61,17 @@ class CSGDomain3D:
 
     def build_mesh(self, save_msh_path: str | Path | None = None):
         """
-        Build or load the 3D tetrahedral mesh and convert it to a dolfinx.mesh.Mesh.
+        Generate or load the 3D tetrahedral mesh and return the `dolfinx.mesh.Mesh`.
+
+        Parameters
+        ----------
+        save_msh_path : str or Path, optional
+            If supplied and generated procedurally, writes the `.msh` file on rank 0.
+
+        Returns
+        -------
+        domain : dolfinx.mesh.Mesh
+            Distributed 3D tetrahedral mesh.
         """
         if self.msh_filepath is not None and self.msh_filepath.exists():
             mesh_data = gmshio.read_from_msh(
@@ -80,7 +91,7 @@ class CSGDomain3D:
             air_box = occ.addBox(0.0, 0.0, 0.0, self.Lx, self.Ly, self.Lz)
             if self.obstacles:
                 obs_tags = [
-                    (3, occ.addBox(x0, y0, z0, dx, dy, dz))
+                    (3, occ.addBox(float(x0), float(y0), float(z0), float(dx), float(dy), float(dz)))
                     for (x0, y0, z0, dx, dy, dz) in self.obstacles
                 ]
                 occ.cut([(3, air_box)], obs_tags)
@@ -91,15 +102,16 @@ class CSGDomain3D:
             gmsh.option.setNumber("Mesh.MeshSizeMax", self.mesh_size_max)
 
             vol_entities = gmsh.model.getEntities(dim=3)
-            gmsh.model.addPhysicalGroup(3, [e[1] for e in vol_entities], tag=1, name="air_domain")
+            gmsh.model.addPhysicalGroup(3, [e[1] for e in vol_entities], tag=1, name="navigable_air")
             surf_entities = gmsh.model.getEntities(dim=2)
-            gmsh.model.addPhysicalGroup(2, [s[1] for s in surf_entities], tag=2, name="boundaries")
+            gmsh.model.addPhysicalGroup(2, [s[1] for s in surf_entities], tag=2, name="domain_boundaries")
 
             gmsh.model.mesh.generate(3)
 
             if save_msh_path is not None and self.comm.rank == 0:
-                Path(save_msh_path).parent.mkdir(parents=True, exist_ok=True)
-                gmsh.write(str(save_msh_path))
+                out_msh = Path(save_msh_path)
+                out_msh.parent.mkdir(parents=True, exist_ok=True)
+                gmsh.write(str(out_msh))
 
             mesh_data = gmshio.model_to_mesh(
                 gmsh.model, comm=self.comm, rank=0, gdim=3
@@ -113,9 +125,16 @@ class CSGDomain3D:
         return self.domain
 
     def get_obstacle_bounds(self) -> list[tuple[float, float, float, float, float, float]]:
-        """Return obstacle bounding boxes in PyVista format (xmin, xmax, ymin, ymax, zmin, zmax)."""
+        """
+        Convert `(x0, y0, z0, dx, dy, dz)` obstacles into `(xmin, xmax, ymin, ymax, zmin, zmax)`
+        bounding tuples for PyVista rendering.
+        """
         return [
-            (x0, x0 + dx, y0, y0 + dy, z0, z0 + dz)
+            (
+                float(x0), float(x0 + dx),
+                float(y0), float(y0 + dy),
+                float(z0), float(z0 + dz),
+            )
             for (x0, y0, z0, dx, dy, dz) in self.obstacles
         ]
 
@@ -126,14 +145,35 @@ class CSGDomain3D:
         normalize_mass: bool = True,
     ) -> fem.Function:
         """
-        Construct an initial DG0 density field from 3D Gaussian blobs (x0, y0, z0, sigma).
+        Construct an initial `DG0` density function from 3D Gaussian blobs `(cx, cy, cz, sigma)`.
+
+        Parameters
+        ----------
+        W : dolfinx.fem.FunctionSpace
+            Discontinuous Galerkin (`DG0`) function space over `self.domain`.
+        blobs : list of tuple of (float, float, float, float)
+            Gaussian center and standard deviation tuples `(cx, cy, cz, sigma)`.
+        normalize_mass : bool
+            If True, normalizes global integral mass over the domain to `1.0`.
+
+        Returns
+        -------
+        m0_func : dolfinx.fem.Function
+            Interpolated initial density field.
         """
         if self.domain is None:
             raise RuntimeError("Call build_mesh() before building initial density.")
+        if not blobs:
+            raise ValueError("blobs must contain at least one (cx, cy, cz, sigma) tuple.")
 
         x_coord = ufl.SpatialCoordinate(self.domain)
         m0_expr = sum(
-            ufl.exp(-((x_coord[0] - cx) ** 2 + (x_coord[1] - cy) ** 2 + (x_coord[2] - cz) ** 2) / (2.0 * sigma ** 2))
+            ufl.exp(
+                -((x_coord[0] - float(cx)) ** 2
+                  + (x_coord[1] - float(cy)) ** 2
+                  + (x_coord[2] - float(cz)) ** 2)
+                / (2.0 * float(sigma) ** 2)
+            )
             for (cx, cy, cz, sigma) in blobs
         )
         m0_interp = fem.Expression(m0_expr, W.element.interpolation_points)
@@ -142,9 +182,9 @@ class CSGDomain3D:
 
         if normalize_mass:
             local_mass = fem.assemble_scalar(fem.form(m0_func * ufl.dx))
-            total_mass = self.domain.comm.allreduce(local_mass, op=MPI.SUM)
+            total_mass = float(self.domain.comm.allreduce(local_mass, op=MPI.SUM))
             if not np.isfinite(total_mass) or total_mass <= 0.0:
-                raise ValueError(f"Invalid initial 3D mass: {total_mass}")
+                raise ValueError(f"Initial 3D Gaussian density has invalid mass: {total_mass}")
             m0_func.x.array[:] /= total_mass
             m0_func.x.scatter_forward()
 

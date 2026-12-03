@@ -425,6 +425,66 @@ class MFGPlotter:
             population_goals.append(coords)
         return population_goals
 
+    def _draw_population_goals(self, ax: plt.Axes, t_idx: int = 0) -> None:
+        """Draw per-population goals for generalized multi-population runs."""
+        if not self.populations:
+            return
+
+        for idx, pop in enumerate(self.populations):
+            color = self.population_colors[idx % len(self.population_colors)]
+            label = pop.name
+            goal_manager = getattr(pop, 'goal', None)
+
+            if goal_manager is not None:
+                for g_idx, _goal_info in enumerate(goal_manager.goals):
+                    pos = goal_manager.Y_trajectories[t_idx, g_idx]
+                    is_sat = goal_manager.is_saturated[t_idx, g_idx] if hasattr(goal_manager, 'is_saturated') else False
+                    edge_color = '#ff2222' if is_sat else 'white'
+                    ax.scatter(
+                        pos[0],
+                        pos[1],
+                        color=color,
+                        marker='X',
+                        s=70,
+                        edgecolor=edge_color,
+                        linewidth=1.2,
+                        label=f'{label} Goals' if g_idx == 0 else None,
+                        zorder=10,
+                    )
+            elif idx < len(self.population_static_goals):
+                goals = self.population_static_goals[idx]
+                if not goals:
+                    continue
+                gxs, gys = zip(*goals)
+                ax.scatter(
+                    gxs,
+                    gys,
+                    color=color,
+                    marker='X',
+                    s=70,
+                    edgecolor='white',
+                    linewidth=1.2,
+                    label=f'{label} Goals',
+                    zorder=10,
+                )
+
+    def _build_multi_population_rgb(self, t_index: int, stable_vmaxes: list[float]) -> np.ndarray:
+        """Build a single composite RGB image for arbitrary population counts."""
+        rgb = np.ones((self.wall_mask.shape[1], self.wall_mask.shape[0], 3), dtype=np.float64) * 0.98
+
+        for idx, pop in enumerate(self.populations):
+            frame = self._get_spatial_frame(pop.M, t_index)
+            vmax = stable_vmaxes[idx]
+            safe_frame = np.clip(frame.T / vmax, 0.0, 1.0) if vmax > 0 else np.zeros_like(frame.T)
+            alpha = safe_frame ** 0.4
+
+            color_hex = self.population_colors[idx % len(self.population_colors)].lstrip('#')
+            rgb_color = np.array([int(color_hex[i:i + 2], 16) for i in (0, 2, 4)], dtype=np.float64) / 255.0
+            rgb = rgb * (1.0 - alpha[..., None]) + rgb_color[None, None, :] * alpha[..., None]
+
+        rgb[self.wall_mask.T] = np.array([44, 62, 80], dtype=np.float64) / 255.0
+        return np.clip(rgb, 0.0, 1.0)
+
     def _get_spatial_frame(self, data_array: np.ndarray | None, t_index: int) -> np.ndarray | None:
         """
         Extract the spatial 2D grid slice corresponding to time step t_index.
@@ -476,8 +536,10 @@ class MFGPlotter:
         t_idx : int, default=0
             Time step index used to query saturation flags and door boundaries.
         """
+        if self.populations and len(self.populations) > 1:
+            self._draw_population_goals(ax, t_idx)
         # 1. Render dynamic or capacity-constrained goals
-        if self.evader_trajectories is not None and self.goal_instance is not None:
+        elif self.evader_trajectories is not None and self.goal_instance is not None:
             for g_idx, g_info in enumerate(self.goal_instance.goals):
                 pos = self.evader_trajectories[t_idx, g_idx]
                 is_sat = (
@@ -615,7 +677,27 @@ class MFGPlotter:
         m0_masked = np.ma.masked_where(self.wall_mask, m0_frame)
         stable_vmax = np.max(m0_masked) if np.max(m0_masked) > 0 else 1.0
 
-        if self.is_multipop and self.M2 is not None:
+        if self.populations and len(self.populations) > 2:
+            fig, axes = plt.subplots(1, 3, figsize=(18, 6))
+            stable_vmaxes = []
+            for pop in self.populations:
+                pop_frame = self._get_spatial_frame(pop.M, t0)
+                pop_masked = np.ma.masked_where(self.wall_mask, pop_frame)
+                stable_vmaxes.append(np.max(pop_masked) if np.max(pop_masked) > 0 else 1.0)
+
+            for ax, t_idx, title in zip(
+                axes,
+                (t0, t_mid, t_end),
+                ("Start ($t=0$)", f"Midpoint ($t={self.Dt * t_mid:.1f}$s)", f"End ($t={self.Dt * t_end:.1f}$s)"),
+            ):
+                ax.set_facecolor('#2c3e50')
+                ax.set_title(title, fontsize=12)
+                ax.set_xlabel("X (meters)", fontsize=10)
+                ax.set_ylabel("Y (meters)", fontsize=10)
+                ax.imshow(self._build_multi_population_rgb(t_idx, stable_vmaxes), origin='lower', extent=self.extent, interpolation='nearest')
+                self._draw_goals(ax, t_idx)
+            axes[0].legend(loc='upper right')
+        elif self.is_multipop and self.M2 is not None:
             fig, axes = plt.subplots(1, 3, figsize=(18, 6))
             m2_0_frame = self._get_spatial_frame(self.M2, t0)
             m2_0_masked = np.ma.masked_where(self.wall_mask, m2_0_frame)
@@ -708,19 +790,16 @@ class MFGPlotter:
                 stable_vmaxes.append(np.max(m0_masked) if np.max(m0_masked) > 0 else 1.0)
 
             for k in range(self.Nt + 1):
-                fig, axes = plt.subplots(1, len(self.populations), figsize=(5 * len(self.populations), 5), layout='constrained')
-                axes = np.atleast_1d(axes)
-                for idx, pop in enumerate(self.populations):
-                    ax = axes[idx]
-                    ax.set_facecolor('#2c3e50')
-                    frame = self._get_spatial_frame(pop.M, k)
-                    frame_masked = np.ma.masked_where(self.wall_mask, frame)
-                    im = ax.imshow(frame_masked.T, origin='lower', extent=self.extent, cmap='YlOrRd', vmin=0, vmax=stable_vmaxes[idx])
-                    ax.set_title(f"{pop.name} - Time: {k * self.Dt:.2f}s")
-                    ax.set_xlabel("X (meters)")
-                    ax.set_ylabel("Y (meters)")
-                    self._draw_goals(ax, k)
-                    fig.colorbar(im, ax=ax, label='Density')
+                fig, ax = plt.subplots(figsize=(7, 6), layout='constrained')
+                ax.set_facecolor('#2c3e50')
+                ax.imshow(self._build_multi_population_rgb(k, stable_vmaxes), origin='lower', extent=self.extent, interpolation='nearest')
+                ax.set_title(f"All Teams - Time: {k * self.Dt:.2f}s")
+                ax.set_xlabel("X (meters)")
+                ax.set_ylabel("Y (meters)")
+                self._draw_goals(ax, k)
+                handles, labels = ax.get_legend_handles_labels()
+                if handles:
+                    ax.legend(loc='upper right')
                 fig.savefig(f"{output_dir}/frame_{k:03d}.png", dpi=150)
                 plt.close(fig)
         else:

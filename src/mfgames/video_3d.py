@@ -15,7 +15,8 @@ Public Functions
 ----------------
 render_3d_video_from_trajectories
     Render an off-screen 3D slice animation (`.mp4` or `.gif`) from
-    cell-centered density, value-function, and `-grad(u)` velocity arrays.
+    cell-centered density, value-function, and `-grad(u)` velocity arrays,
+    supporting single-panel or side-by-side layouts and per-frame camera orbit.
 render_3d_video_from_vtx
     Load saved trajectory arrays from a companion `.npz` archive alongside
     the exported `.bp` directories and render an off-screen animation.
@@ -152,6 +153,130 @@ def _compute_gradient_vectors_on_cells(
     return raw.reshape((num_cells, 3)).copy()
 
 
+def _populate_scene_panel(
+    plotter: pv.Plotter,
+    grid: pv.UnstructuredGrid,
+    m_row: np.ndarray,
+    u_row: np.ndarray,
+    grad_row: np.ndarray,
+    slice_z: float,
+    field: str,
+    clim: list[float],
+    sim_time: float,
+    frame_idx: int,
+    n_total: int,
+    goal_pos: tuple[float, float, float] | None,
+    goal_trajectories: np.ndarray | None,
+    goal_saturated: np.ndarray | None,
+    centroids: np.ndarray | None,
+    show_centroids: bool,
+    panel_tag: str = "p0",
+) -> None:
+    """
+    Populate or update a single 3D subplot panel for one time step.
+
+    Attaches cell-wise `density`, `value_function`, and `velocity` (`-grad(u)`)
+    arrays to `grid`, slices a horizontal plane at `slice_z`, updates directional
+    velocity glyphs, goal/saturation spheres, and centroid markers, and writes
+    the time/step HUD label for the active subplot.
+
+    Parameters
+    ----------
+    plotter : pv.Plotter
+        Active off-screen PyVista plotter with the target subplot already selected.
+    grid : pv.UnstructuredGrid
+        PyVista unstructured grid copy for the current frame.
+    m_row : ndarray of shape `(num_cells,)`
+        Cell-wise crowd density values for `frame_idx`.
+    u_row : ndarray of shape `(num_cells,)`
+        Cell-wise value-function values for `frame_idx`.
+    grad_row : ndarray of shape `(num_cells, 3)`
+        Cell-wise negative gradient vectors `-grad(u)` for `frame_idx`.
+    slice_z : float
+        Elevation `z` (meters) of the horizontal cross-section slice.
+    field : {"density", "value_function"}
+        Scalar field used to color the cross-section slice in this panel.
+    clim : list of float
+        Two-element `[vmin, vmax]` color scale limits locked across frames.
+    sim_time : float
+        Physical simulation time `t` in seconds (`frame_idx * dt`).
+    frame_idx : int
+        Zero-based frame index in the full trajectory.
+    n_total : int
+        Total number of frames in the full trajectory.
+    goal_pos : tuple of float, optional
+        Static `(x, y, z)` goal marker used when `goal_trajectories` is None.
+    goal_trajectories : ndarray of shape `(n_frames, num_goals, 3)`, optional
+        Time-varying 3D goal coordinates across frames.
+    goal_saturated : ndarray of shape `(n_frames, num_goals)`, optional
+        Boolean capacity-saturation flags per frame and goal.
+    centroids : ndarray of shape `(n_total, 3)`, optional
+        Precomputed mass-weighted center-of-mass trajectory.
+    show_centroids : bool
+        If True, displays the current-frame centroid sphere marker.
+    panel_tag : str, default="p0"
+        Unique actor name prefix for this panel so multi-subplot rendering
+        avoids actor name collisions across subplots.
+    """
+    grid.cell_data["density"] = m_row
+    grid.cell_data["value_function"] = u_row
+    grid.cell_data["velocity"] = grad_row
+
+    slice_mesh = grid.slice(normal="z", origin=(0.0, 0.0, slice_z))
+    plotter.add_mesh(
+        slice_mesh,
+        scalars=field,
+        clim=clim,
+        cmap="viridis",
+        opacity=0.92,
+        scalar_bar_args={"title": field.replace("_", " ").title()},
+        name=f"{panel_tag}_slice",
+    )
+
+    glyph_name = f"{panel_tag}_velocity"
+    if "velocity" in slice_mesh.cell_data and slice_mesh.n_cells > 0:
+        glyphs = slice_mesh.glyph(orient="velocity", scale=False, factor=2.0)
+        plotter.add_mesh(glyphs, color="white", name=glyph_name)
+    else:
+        plotter.remove_actor(glyph_name)
+
+    if goal_trajectories is not None and frame_idx < len(goal_trajectories):
+        for g_idx in range(goal_trajectories.shape[1]):
+            g_pt = tuple(float(v) for v in goal_trajectories[frame_idx, g_idx])
+            is_sat = (
+                bool(goal_saturated[frame_idx, g_idx])
+                if goal_saturated is not None
+                else False
+            )
+            g_color = "#ff2222" if is_sat else "#00f2fe"
+            plotter.add_mesh(
+                pv.Sphere(radius=2.2, center=g_pt),
+                color=g_color,
+                name=f"{panel_tag}_goal_{g_idx}",
+            )
+    elif goal_pos is not None:
+        plotter.add_mesh(
+            pv.Sphere(radius=2.2, center=goal_pos),
+            color="#00f2fe",
+            name=f"{panel_tag}_goal_0",
+        )
+
+    if show_centroids and centroids is not None:
+        plotter.add_mesh(
+            pv.Sphere(radius=1.6, center=tuple(centroids[frame_idx])),
+            color="orange",
+            name=f"{panel_tag}_centroid_pt",
+        )
+
+    plotter.add_text(
+        f"[{field}] t = {sim_time:.2f} s  (step {frame_idx}/{max(n_total - 1, 0)})",
+        position="upper_left",
+        font_size=10,
+        color="black",
+        name=f"{panel_tag}_hud",
+    )
+
+
 def render_3d_video_from_trajectories(
     csg_domain: Any,
     domain: Any,
@@ -162,6 +287,8 @@ def render_3d_video_from_trajectories(
     dt: float = 0.1,
     slice_z: float = 15.0,
     field: str = "density",
+    layout: str = "single",
+    orbit_azimuth_per_frame: float = 0.0,
     fps: int = 15,
     stride: int = 1,
     quality: int = 5,
@@ -176,10 +303,12 @@ def render_3d_video_from_trajectories(
 
     Constructs a headless `pyvista.Plotter(off_screen=True)` scene showing the
     outer domain bounding box, 3D obstacle volumes and wireframes, a horizontal
-    cross-section slice at `slice_z` colored by `field`, velocity glyphs for
-    `-grad(u)`, optional start/goal/saturation markers, and the swarm
-    center-of-mass trajectory. Color limits (`clim`) are locked across all
-    selected frames so the colormap scale remains steady during playback.
+    cross-section slice at `slice_z`, velocity glyphs for `-grad(u)`, optional
+    start/goal/saturation markers, and the swarm center-of-mass trajectory.
+    Supports single-view (`layout="single"`) or dual side-by-side panels
+    (`layout="side_by_side"` showing `density` on the left and
+    `value_function` on the right), with locked color scale limits (`clim`)
+    and optional per-frame camera azimuth rotation (`orbit_azimuth_per_frame`).
 
     Parameters
     ----------
@@ -200,9 +329,15 @@ def render_3d_video_from_trajectories(
     dt : float, default=0.1
         Simulation time step duration in seconds between trajectory indices.
     slice_z : float, default=15.0
-        Elevation `z` (in domain units / meters) of the horizontal slice plane.
+        Elevation `z` (meters) of the horizontal cross-section slice plane.
     field : {"density", "value_function"}, default="density"
-        Scalar field mapped onto the cross-section slice mesh.
+        Scalar field mapped onto the slice when `layout="single"`.
+    layout : {"single", "side_by_side"}, default="single"
+        Subplot layout mode (`"single"` for one 3D view; `"side_by_side"` for
+        `density` on the left panel and `value_function` on the right).
+    orbit_azimuth_per_frame : float, default=0.0
+        Degrees to increment camera azimuth per rendered frame (`0.0` keeps a
+        fixed isometric camera angle).
     fps : int, default=15
         Playback frame rate in frames per second.
     stride : int, default=1
@@ -232,11 +367,16 @@ def render_3d_video_from_trajectories(
     Raises
     ------
     ValueError
-        If `field` is not `'density'` or `'value_function'`, or if `stride < 1`.
+        If `field` is not `'density'` or `'value_function'`, if `layout` is
+        not `'single'` or `'side_by_side'`, or if `stride < 1`.
     """
     if field not in ("density", "value_function"):
         raise ValueError(
             f"Unsupported field '{field}'. Expected 'density' or 'value_function'."
+        )
+    if layout not in ("single", "side_by_side"):
+        raise ValueError(
+            f"Unsupported layout '{layout}'. Expected 'single' or 'side_by_side'."
         )
     if stride < 1:
         raise ValueError(f"stride must be >= 1, got {stride}.")
@@ -254,13 +394,17 @@ def render_3d_video_from_trajectories(
     if frame_indices and frame_indices[-1] != n_total - 1:
         frame_indices.append(n_total - 1)
 
-    scalar_source = m_cell_traj if field == "density" else u_cell_traj
-    selected_scalars = scalar_source[frame_indices]
-    vmin = float(np.min(selected_scalars))
-    vmax = float(np.max(selected_scalars))
-    if np.isclose(vmin, vmax):
-        vmax = vmin + 1e-6
-    clim = [vmin, vmax]
+    def _compute_clim(arr: np.ndarray) -> list[float]:
+        sub = arr[frame_indices]
+        vmin = float(np.min(sub))
+        vmax = float(np.max(sub))
+        if np.isclose(vmin, vmax):
+            vmax = vmin + 1e-6
+        return [vmin, vmax]
+
+    clim_m = _compute_clim(m_cell_traj)
+    clim_u = _compute_clim(u_cell_traj)
+    clim_primary = clim_m if field == "density" else clim_u
 
     base_grid = _domain_to_pyvista_grid(domain)
 
@@ -283,105 +427,131 @@ def render_3d_video_from_trajectories(
             else:
                 centroids[idx] = fallback_center
 
-    plotter = pv.Plotter(window_size=(1100, 750), off_screen=True)
+    is_dual = layout == "side_by_side"
+    win_size = (1800, 750) if is_dual else (1100, 750)
+    plotter = pv.Plotter(
+        shape=(1, 2) if is_dual else (1, 1),
+        window_size=win_size,
+        off_screen=True,
+    )
+
     movie_opened = False
     try:
         plotter.open_movie(str(out_path), framerate=fps, quality=quality)
         movie_opened = True
 
-        # Static outer domain wireframe and 3D obstacle boxes
-        plotter.add_mesh(
-            pv.Box(bounds=(0.0, csg_domain.Lx, 0.0, csg_domain.Ly, 0.0, csg_domain.Lz)),
-            style="wireframe",
-            color="black",
-            line_width=2.0,
-        )
-        for bounds in csg_domain.get_obstacle_bounds():
-            plotter.add_mesh(pv.Box(bounds=bounds), color="dimgray", opacity=0.45)
+        num_panels = 2 if is_dual else 1
+        for p_idx in range(num_panels):
+            plotter.subplot(0, p_idx)
+            # Static outer domain wireframe and 3D obstacle boxes
             plotter.add_mesh(
-                pv.Box(bounds=bounds), style="wireframe", color="white", line_width=1.5
-            )
-
-        if start_pos is not None:
-            plotter.add_mesh(
-                pv.Sphere(radius=2.0, center=start_pos),
-                color="limegreen",
-                name="start_marker",
-            )
-
-        if show_centroids and centroids is not None and len(centroids) > 1:
-            plotter.add_lines(
-                centroids,
-                color="orange",
-                width=3.0,
-                connected=True,
-                name="centroid_path",
-            )
-
-        plotter.add_axes()
-        plotter.show_grid(xtitle="x (m)", ytitle="y (m)", ztitle="z (m)")
-        plotter.camera_position = "iso"
-
-        for f_idx in frame_indices:
-            grid = base_grid.copy()
-            grid.cell_data["density"] = m_cell_traj[f_idx]
-            grid.cell_data["value_function"] = u_cell_traj[f_idx]
-            grid.cell_data["velocity"] = neg_grad_traj[f_idx]
-
-            slice_mesh = grid.slice(normal="z", origin=(0.0, 0.0, slice_z))
-            plotter.add_mesh(
-                slice_mesh,
-                scalars=field,
-                clim=clim,
-                cmap="viridis",
-                opacity=0.92,
-                scalar_bar_args={"title": field.replace("_", " ").title()},
-                name="slice_mesh",
-            )
-
-            if "velocity" in slice_mesh.cell_data and slice_mesh.n_cells > 0:
-                glyphs = slice_mesh.glyph(orient="velocity", scale=False, factor=2.0)
-                plotter.add_mesh(glyphs, color="white", name="velocity_glyphs")
-            else:
-                plotter.remove_actor("velocity_glyphs")
-
-            # Render dynamic or static goal markers for the current frame
-            if goal_trajectories is not None and f_idx < len(goal_trajectories):
-                for g_idx in range(goal_trajectories.shape[1]):
-                    g_pt = tuple(float(v) for v in goal_trajectories[f_idx, g_idx])
-                    is_sat = (
-                        bool(goal_saturated[f_idx, g_idx])
-                        if goal_saturated is not None
-                        else False
-                    )
-                    g_color = "#ff2222" if is_sat else "#00f2fe"
-                    plotter.add_mesh(
-                        pv.Sphere(radius=2.2, center=g_pt),
-                        color=g_color,
-                        name=f"goal_marker_{g_idx}",
-                    )
-            elif goal_pos is not None:
-                plotter.add_mesh(
-                    pv.Sphere(radius=2.2, center=goal_pos),
-                    color="#00f2fe",
-                    name="goal_marker_0",
-                )
-
-            if show_centroids and centroids is not None:
-                plotter.add_mesh(
-                    pv.Sphere(radius=1.6, center=tuple(centroids[f_idx])),
-                    color="orange",
-                    name="centroid_marker",
-                )
-
-            sim_time = f_idx * dt
-            plotter.add_text(
-                f"t = {sim_time:.2f} s  (step {f_idx}/{max(n_total - 1, 0)})",
-                position="upper_left",
-                font_size=11,
+                pv.Box(
+                    bounds=(0.0, csg_domain.Lx, 0.0, csg_domain.Ly, 0.0, csg_domain.Lz)
+                ),
+                style="wireframe",
                 color="black",
-                name="time_hud",
+                line_width=2.0,
             )
+            for bounds in csg_domain.get_obstacle_bounds():
+                plotter.add_mesh(pv.Box(bounds=bounds), color="dimgray", opacity=0.45)
+                plotter.add_mesh(
+                    pv.Box(bounds=bounds),
+                    style="wireframe",
+                    color="white",
+                    line_width=1.5,
+                )
+
+            if start_pos is not None:
+                plotter.add_mesh(
+                    pv.Sphere(radius=2.0, center=start_pos),
+                    color="limegreen",
+                    name=f"p{p_idx}_start",
+                )
+
+            if show_centroids and centroids is not None and len(centroids) > 1:
+                plotter.add_lines(
+                    centroids,
+                    color="orange",
+                    width=3.0,
+                    connected=True,
+                    name=f"p{p_idx}_centroid_path",
+                )
+
+            plotter.add_axes()
+            plotter.show_grid(xtitle="x (m)", ytitle="y (m)", ztitle="z (m)")
+            plotter.camera_position = "iso"
+
+        for step_num, f_idx in enumerate(frame_indices):
+            sim_time = f_idx * dt
+            if is_dual:
+                plotter.subplot(0, 0)
+                _populate_scene_panel(
+                    plotter=plotter,
+                    grid=base_grid.copy(),
+                    m_row=m_cell_traj[f_idx],
+                    u_row=u_cell_traj[f_idx],
+                    grad_row=neg_grad_traj[f_idx],
+                    slice_z=slice_z,
+                    field="density",
+                    clim=clim_m,
+                    sim_time=sim_time,
+                    frame_idx=f_idx,
+                    n_total=n_total,
+                    goal_pos=goal_pos,
+                    goal_trajectories=goal_trajectories,
+                    goal_saturated=goal_saturated,
+                    centroids=centroids,
+                    show_centroids=show_centroids,
+                    panel_tag="left",
+                )
+                if step_num > 0 and orbit_azimuth_per_frame != 0.0:
+                    plotter.camera.azimuth += orbit_azimuth_per_frame
+
+                plotter.subplot(0, 1)
+                _populate_scene_panel(
+                    plotter=plotter,
+                    grid=base_grid.copy(),
+                    m_row=m_cell_traj[f_idx],
+                    u_row=u_cell_traj[f_idx],
+                    grad_row=neg_grad_traj[f_idx],
+                    slice_z=slice_z,
+                    field="value_function",
+                    clim=clim_u,
+                    sim_time=sim_time,
+                    frame_idx=f_idx,
+                    n_total=n_total,
+                    goal_pos=goal_pos,
+                    goal_trajectories=goal_trajectories,
+                    goal_saturated=goal_saturated,
+                    centroids=centroids,
+                    show_centroids=show_centroids,
+                    panel_tag="right",
+                )
+                if step_num > 0 and orbit_azimuth_per_frame != 0.0:
+                    plotter.camera.azimuth += orbit_azimuth_per_frame
+            else:
+                plotter.subplot(0, 0)
+                _populate_scene_panel(
+                    plotter=plotter,
+                    grid=base_grid.copy(),
+                    m_row=m_cell_traj[f_idx],
+                    u_row=u_cell_traj[f_idx],
+                    grad_row=neg_grad_traj[f_idx],
+                    slice_z=slice_z,
+                    field=field,
+                    clim=clim_primary,
+                    sim_time=sim_time,
+                    frame_idx=f_idx,
+                    n_total=n_total,
+                    goal_pos=goal_pos,
+                    goal_trajectories=goal_trajectories,
+                    goal_saturated=goal_saturated,
+                    centroids=centroids,
+                    show_centroids=show_centroids,
+                    panel_tag="single",
+                )
+                if step_num > 0 and orbit_azimuth_per_frame != 0.0:
+                    plotter.camera.azimuth += orbit_azimuth_per_frame
 
             plotter.write_frame()
     finally:
@@ -403,6 +573,8 @@ def render_3d_video_from_vtx(
     dt: float = 0.1,
     slice_z: float = 15.0,
     field: str = "density",
+    layout: str = "single",
+    orbit_azimuth_per_frame: float = 0.0,
     fps: int = 15,
     stride: int = 1,
     quality: int = 5,
@@ -442,7 +614,11 @@ def render_3d_video_from_vtx(
     slice_z : float, default=15.0
         Elevation `z` (meters) of the horizontal cross-section slice.
     field : {"density", "value_function"}, default="density"
-        Scalar field colored on the slice.
+        Scalar field colored on the slice when `layout="single"`.
+    layout : {"single", "side_by_side"}, default="single"
+        Subplot layout passed to `render_3d_video_from_trajectories`.
+    orbit_azimuth_per_frame : float, default=0.0
+        Camera azimuth rotation increment in degrees per rendered frame.
     fps : int, default=15
         Frames per second for the output video.
     stride : int, default=1
@@ -512,6 +688,8 @@ def render_3d_video_from_vtx(
             dt=npz_dt,
             slice_z=slice_z,
             field=field,
+            layout=layout,
+            orbit_azimuth_per_frame=orbit_azimuth_per_frame,
             fps=fps,
             stride=stride,
             quality=quality,
@@ -536,6 +714,8 @@ def render_3d_video_from_solver(
     pop_idx: int = 0,
     slice_z: float = 15.0,
     field: str = "density",
+    layout: str = "single",
+    orbit_azimuth_per_frame: float = 0.0,
     fps: int = 15,
     stride: int = 1,
     quality: int = 5,
@@ -564,7 +744,11 @@ def render_3d_video_from_solver(
     slice_z : float, default=15.0
         Elevation `z` (meters) of the horizontal slice plane.
     field : {"density", "value_function"}, default="density"
-        Scalar field colored on the slice.
+        Scalar field colored on the slice when `layout="single"`.
+    layout : {"single", "side_by_side"}, default="single"
+        Subplot layout passed to `render_3d_video_from_trajectories`.
+    orbit_azimuth_per_frame : float, default=0.0
+        Camera azimuth rotation increment in degrees per rendered frame.
     fps : int, default=15
         Playback frame rate in frames per second.
     stride : int, default=1
@@ -614,6 +798,8 @@ def render_3d_video_from_solver(
         dt=solver.dt,
         slice_z=slice_z,
         field=field,
+        layout=layout,
+        orbit_azimuth_per_frame=orbit_azimuth_per_frame,
         fps=fps,
         stride=stride,
         quality=quality,

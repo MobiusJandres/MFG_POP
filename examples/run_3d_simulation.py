@@ -444,8 +444,6 @@ def main() -> None:
     del solver
     sys.stdout.flush()
     sys.stderr.flush()
-    sys.exit(0)
-    # os._exit(0)
 
 
 if __name__ == "__main__":

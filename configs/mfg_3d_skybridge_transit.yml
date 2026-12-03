@@ -1,0 +1,77 @@
+exp_name: "3d_skyscraper_swarm"
+run_name: "skybridge_transit_multi_pop"
+results_dir: "results"
+
+# 3D domain dimensions [Lx, Ly, Lz] in meters
+bounds: [120.0, 120.0, 60.0]
+
+# Building obstacles: [x_min, y_min, z_min, x_max, y_max, z_max]
+obstacles:
+  - [28.0, 25.0, 0.0, 44.0, 43.0, 46.0]
+  - [56.0, 18.0, 0.0, 74.0, 38.0, 52.0]
+  - [32.0, 62.0, 0.0, 50.0, 84.0, 48.0]
+  - [68.0, 60.0, 0.0, 88.0, 82.0, 54.0]
+  - [18.0, 88.0, 0.0, 34.0, 106.0, 36.0]
+  - [88.0, 32.0, 0.0, 106.0, 50.0, 40.0]
+
+# Tetrahedral mesh resolution controls (meters)
+mesh_size_min: 3.5
+mesh_size_max: 11.0
+
+# Time discretization and PDE parameters
+T: 12.0
+Nt: 120
+nu: 0.65
+relaxation_theta: 0.25
+max_iters: 35
+tolerance: 1.0e-4
+
+# Pool mass across populations when evaluating shared capacity limits
+shared_capacity_goals: false
+
+# Cross-population interaction matrix W_inter (shape 2x2):
+# Positive entries add spacing/repulsion cost between populations.
+interaction_matrix:
+  - [0.0, 1.2]
+  - [0.6, 0.0]
+
+# Initial 3D Gaussian blobs: [x0, y0, z0, sigma, weight]
+pop0_start_blobs:
+  - [12.0, 15.0, 12.0, 5.5, 1.0]
+
+pop1_start_blobs:
+  - [96.0, 18.0, 28.0, 5.0, 1.0]
+
+# Population 0 weights and capacity-limited 3D transit hubs
+pop0_running_cost_weight: 0.05
+pop0_terminal_cost_weight: 0.25
+pop0_self_congestion: 0.65
+pop0_saturated_goal_penalty: 2.0
+pop0_goal_configs:
+  - type: "stationary"
+    position: [62.0, 48.0, 18.0]
+    capacity: 0.55
+    saturation_radius: 7.0
+    freeze_on_saturation: true
+  - type: "stationary"
+    position: [98.0, 96.0, 24.0]
+    capacity: 0.55
+    saturation_radius: 7.0
+    freeze_on_saturation: true
+
+# Population 1 weights and dynamic crowd-avoiding 3D target node
+pop1_running_cost_weight: 0.08
+pop1_terminal_cost_weight: 0.20
+pop1_self_congestion: 0.35
+pop1_saturated_goal_penalty: 0.0
+pop1_goal_configs:
+  - type: "evader"
+    position: [52.0, 94.0, 34.0]
+    evade_speed: 3.2
+    repulsion_radius: 16.0
+    bounds_margin: 6.0
+
+# Optional post-export video settings
+make_video: false
+video_fps: 15
+video_stride: 2

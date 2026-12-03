@@ -39,6 +39,7 @@ import logging
 import time
 from pathlib import Path
 from typing import Any
+import os, sys, warnings
 
 import numpy as np
 import yaml
@@ -438,6 +439,13 @@ def main() -> None:
         logger.info("MPI run detected (%d ranks): skipped serial PyVista rendering.", comm.size)
 
     logger.info("3D simulation completed in %.2fs total.", time.time() - wall_start)
+    
+    del plotter
+    del solver
+    sys.stdout.flush()
+    sys.stderr.flush()
+    sys.exit(0)
+    # os._exit(0)
 
 
 if __name__ == "__main__":

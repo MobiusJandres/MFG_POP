@@ -16,7 +16,8 @@ Public Functions
 render_3d_video_from_trajectories
     Render an off-screen 3D slice animation (`.mp4` or `.gif`) from
     cell-centered density, value-function, and `-grad(u)` velocity arrays,
-    supporting single-panel or side-by-side layouts and per-frame camera orbit.
+    supporting single-panel or side-by-side layouts, camera orbit rotation,
+    and automatic `.gif` fallback when `.mp4` encoding is unavailable.
 render_3d_video_from_vtx
     Load saved trajectory arrays from a companion `.npz` archive alongside
     the exported `.bp` directories and render an off-screen animation.
@@ -27,6 +28,7 @@ render_3d_video_from_solver
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,8 @@ import numpy as np
 import pyvista as pv
 import ufl
 from dolfinx import fem, plot
+
+logger = logging.getLogger(__name__)
 
 
 def _domain_to_pyvista_grid(domain: Any) -> pv.UnstructuredGrid:
@@ -277,156 +281,92 @@ def _populate_scene_panel(
     )
 
 
-def render_3d_video_from_trajectories(
+def _render_movie_to_target(
+    target_path: Path,
     csg_domain: Any,
-    domain: Any,
+    base_grid: pv.UnstructuredGrid,
     m_cell_traj: np.ndarray,
     u_cell_traj: np.ndarray,
     neg_grad_traj: np.ndarray,
-    output_file: str | Path,
-    dt: float = 0.1,
-    slice_z: float = 15.0,
-    field: str = "density",
-    layout: str = "single",
-    orbit_azimuth_per_frame: float = 0.0,
-    fps: int = 15,
-    stride: int = 1,
-    quality: int = 5,
-    start_pos: tuple[float, float, float] | None = None,
-    goal_pos: tuple[float, float, float] | None = None,
-    goal_trajectories: np.ndarray | None = None,
-    goal_saturated: np.ndarray | None = None,
-    show_centroids: bool = True,
+    frame_indices: list[int],
+    n_total: int,
+    dt: float,
+    slice_z: float,
+    field: str,
+    layout: str,
+    orbit_azimuth_per_frame: float,
+    fps: int,
+    quality: int,
+    clim_m: list[float],
+    clim_u: list[float],
+    clim_primary: list[float],
+    start_pos: tuple[float, float, float] | None,
+    goal_pos: tuple[float, float, float] | None,
+    goal_trajectories: np.ndarray | None,
+    goal_saturated: np.ndarray | None,
+    centroids: np.ndarray | None,
+    show_centroids: bool,
 ) -> Path:
     """
-    Render an off-screen 3D animation from pre-extracted trajectory arrays.
-
-    Constructs a headless `pyvista.Plotter(off_screen=True)` scene showing the
-    outer domain bounding box, 3D obstacle volumes and wireframes, a horizontal
-    cross-section slice at `slice_z`, velocity glyphs for `-grad(u)`, optional
-    start/goal/saturation markers, and the swarm center-of-mass trajectory.
-    Supports single-view (`layout="single"`) or dual side-by-side panels
-    (`layout="side_by_side"` showing `density` on the left and
-    `value_function` on the right), with locked color scale limits (`clim`)
-    and optional per-frame camera azimuth rotation (`orbit_azimuth_per_frame`).
+    Encode all selected trajectory frames to `target_path` using PyVista.
 
     Parameters
     ----------
+    target_path : Path
+        Output file path (`.mp4` or `.gif`).
     csg_domain : CSGDomain3D
         Domain geometry object exposing `Lx`, `Ly`, `Lz`, and
         `get_obstacle_bounds()`.
-    domain : dolfinx.mesh.Mesh
-        3D `dolfinx` tetrahedral mesh corresponding to the trajectory arrays.
+    base_grid : pyvista.UnstructuredGrid
+        Base PyVista mesh grid cloned per frame.
     m_cell_traj : ndarray of shape `(n_frames, num_cells)`
-        Cell-wise crowd density values for each time index `0 .. n_frames - 1`.
+        Cell-wise crowd density values across all frames.
     u_cell_traj : ndarray of shape `(n_frames, num_cells)`
-        Cell-wise value-function values for each time index `0 .. n_frames - 1`.
+        Cell-wise value-function values across all frames.
     neg_grad_traj : ndarray of shape `(n_frames, num_cells, 3)`
-        Cell-wise negative value-function gradients `-grad(u)` for each frame.
-    output_file : str or Path
-        Destination video path (for example `.mp4` or `.gif`). Parent
-        directories are created automatically if missing.
-    dt : float, default=0.1
-        Simulation time step duration in seconds between trajectory indices.
-    slice_z : float, default=15.0
-        Elevation `z` (meters) of the horizontal cross-section slice plane.
-    field : {"density", "value_function"}, default="density"
-        Scalar field mapped onto the slice when `layout="single"`.
-    layout : {"single", "side_by_side"}, default="single"
-        Subplot layout mode (`"single"` for one 3D view; `"side_by_side"` for
-        `density` on the left panel and `value_function` on the right).
-    orbit_azimuth_per_frame : float, default=0.0
-        Degrees to increment camera azimuth per rendered frame (`0.0` keeps a
-        fixed isometric camera angle).
-    fps : int, default=15
-        Playback frame rate in frames per second.
-    stride : int, default=1
-        Step increment when sampling frames (`1` renders every frame; `2`
-        renders every second frame). The final frame is always included.
-    quality : int, default=5
-        Video encoding quality passed to `plotter.open_movie` (typically 0–10).
+        Cell-wise negative gradient vectors `-grad(u)` across all frames.
+    frame_indices : list of int
+        Ordered indices of frames to render.
+    n_total : int
+        Total number of frames in the full trajectory.
+    dt : float
+        Time step interval in seconds.
+    slice_z : float
+        Horizontal slice elevation `z` in meters.
+    field : {"density", "value_function"}
+        Primary scalar field when `layout == "single"`.
+    layout : {"single", "side_by_side"}
+        Subplot layout configuration.
+    orbit_azimuth_per_frame : float
+        Degrees to rotate camera azimuth per rendered frame.
+    fps : int
+        Output playback frame rate in frames per second.
+    quality : int
+        Movie quality setting passed to `open_movie`.
+    clim_m : list of float
+        Locked `[vmin, vmax]` color scale limits for density.
+    clim_u : list of float
+        Locked `[vmin, vmax]` color scale limits for value function.
+    clim_primary : list of float
+        Locked `[vmin, vmax]` color scale limits for the primary field.
     start_pos : tuple of float, optional
-        Optional `(x, y, z)` coordinates for the initial swarm marker.
+        Optional `(x, y, z)` start marker coordinates.
     goal_pos : tuple of float, optional
-        Optional static `(x, y, z)` goal marker used when
-        `goal_trajectories` is not provided.
+        Optional static `(x, y, z)` goal marker coordinates.
     goal_trajectories : ndarray of shape `(n_frames, num_goals, 3)`, optional
-        Time-varying 3D goal coordinates across frames.
+        Optional time-varying goal coordinates.
     goal_saturated : ndarray of shape `(n_frames, num_goals)`, optional
-        Boolean capacity-saturation flags per frame and goal (`True` colors the
-        goal marker red `#ff2222`; otherwise cyan `#00f2fe`).
-    show_centroids : bool, default=True
-        If True, computes mass-weighted swarm centroids across time and draws
-        the connecting trajectory line plus a current-frame centroid sphere.
+        Optional goal saturation flags.
+    centroids : ndarray of shape `(n_total, 3)`, optional
+        Optional precomputed swarm center-of-mass trajectory.
+    show_centroids : bool
+        Whether to show centroid trajectory lines and markers.
 
     Returns
     -------
-    out_path : Path
-        Resolved path to the rendered output video file.
-
-    Raises
-    ------
-    ValueError
-        If `field` is not `'density'` or `'value_function'`, if `layout` is
-        not `'single'` or `'side_by_side'`, or if `stride < 1`.
+    target_path : Path
+        Written output movie path.
     """
-    if field not in ("density", "value_function"):
-        raise ValueError(
-            f"Unsupported field '{field}'. Expected 'density' or 'value_function'."
-        )
-    if layout not in ("single", "side_by_side"):
-        raise ValueError(
-            f"Unsupported layout '{layout}'. Expected 'single' or 'side_by_side'."
-        )
-    if stride < 1:
-        raise ValueError(f"stride must be >= 1, got {stride}.")
-
-    pv.OFF_SCREEN = True
-    out_path = Path(output_file)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    m_cell_traj = np.asarray(m_cell_traj, dtype=np.float64)
-    u_cell_traj = np.asarray(u_cell_traj, dtype=np.float64)
-    neg_grad_traj = np.asarray(neg_grad_traj, dtype=np.float64)
-
-    n_total = m_cell_traj.shape[0]
-    frame_indices = list(range(0, n_total, stride))
-    if frame_indices and frame_indices[-1] != n_total - 1:
-        frame_indices.append(n_total - 1)
-
-    def _compute_clim(arr: np.ndarray) -> list[float]:
-        sub = arr[frame_indices]
-        vmin = float(np.min(sub))
-        vmax = float(np.max(sub))
-        if np.isclose(vmin, vmax):
-            vmax = vmin + 1e-6
-        return [vmin, vmax]
-
-    clim_m = _compute_clim(m_cell_traj)
-    clim_u = _compute_clim(u_cell_traj)
-    clim_primary = clim_m if field == "density" else clim_u
-
-    base_grid = _domain_to_pyvista_grid(domain)
-
-    # Precompute mass-weighted center-of-mass trajectory across all frames
-    centroids: np.ndarray | None = None
-    if show_centroids and n_total > 0:
-        cell_centers = base_grid.cell_centers().points
-        cell_vols = base_grid.compute_cell_sizes(
-            length=False, area=False, volume=True
-        ).cell_data["Volume"]
-        weights = m_cell_traj * cell_vols[None, :]
-        masses = np.sum(weights, axis=1)
-        centroids = np.zeros((n_total, 3), dtype=np.float64)
-        fallback_center = np.mean(cell_centers, axis=0)
-        for idx in range(n_total):
-            if masses[idx] > 1e-12:
-                centroids[idx] = (
-                    np.sum(weights[idx, :, None] * cell_centers, axis=0) / masses[idx]
-                )
-            else:
-                centroids[idx] = fallback_center
-
     is_dual = layout == "side_by_side"
     win_size = (1800, 750) if is_dual else (1100, 750)
     plotter = pv.Plotter(
@@ -437,13 +377,15 @@ def render_3d_video_from_trajectories(
 
     movie_opened = False
     try:
-        plotter.open_movie(str(out_path), framerate=fps, quality=quality)
+        open_kwargs: dict[str, Any] = {"framerate": fps}
+        if target_path.suffix.lower() != ".gif":
+            open_kwargs["quality"] = quality
+        plotter.open_movie(str(target_path), **open_kwargs)
         movie_opened = True
 
         num_panels = 2 if is_dual else 1
         for p_idx in range(num_panels):
             plotter.subplot(0, p_idx)
-            # Static outer domain wireframe and 3D obstacle boxes
             plotter.add_mesh(
                 pv.Box(
                     bounds=(0.0, csg_domain.Lx, 0.0, csg_domain.Ly, 0.0, csg_domain.Lz)
@@ -561,7 +503,204 @@ def render_3d_video_from_trajectories(
             except Exception:
                 pass
 
-    return out_path
+    return target_path
+
+
+def render_3d_video_from_trajectories(
+    csg_domain: Any,
+    domain: Any,
+    m_cell_traj: np.ndarray,
+    u_cell_traj: np.ndarray,
+    neg_grad_traj: np.ndarray,
+    output_file: str | Path,
+    dt: float = 0.1,
+    slice_z: float = 15.0,
+    field: str = "density",
+    layout: str = "single",
+    orbit_azimuth_per_frame: float = 0.0,
+    fps: int = 15,
+    stride: int = 1,
+    quality: int = 5,
+    gif_fallback: bool = True,
+    start_pos: tuple[float, float, float] | None = None,
+    goal_pos: tuple[float, float, float] | None = None,
+    goal_trajectories: np.ndarray | None = None,
+    goal_saturated: np.ndarray | None = None,
+    show_centroids: bool = True,
+) -> Path:
+    """
+    Render an off-screen 3D animation from pre-extracted trajectory arrays.
+
+    Constructs a headless `pyvista.Plotter(off_screen=True)` scene showing the
+    outer domain bounding box, 3D obstacle volumes and wireframes, a horizontal
+    cross-section slice at `slice_z`, velocity glyphs for `-grad(u)`, optional
+    start/goal/saturation markers, and the swarm center-of-mass trajectory.
+    Supports single-view (`layout="single"`) or dual side-by-side panels
+    (`layout="side_by_side"` showing `density` on the left and
+    `value_function` on the right), locked color scale limits (`clim`),
+    per-frame camera azimuth rotation (`orbit_azimuth_per_frame`), and automatic
+    `.gif` fallback when `.mp4` encoding (`imageio-ffmpeg` / FFmpeg) is
+    unavailable and `gif_fallback=True`.
+
+    Parameters
+    ----------
+    csg_domain : CSGDomain3D
+        Domain geometry object exposing `Lx`, `Ly`, `Lz`, and
+        `get_obstacle_bounds()`.
+    domain : dolfinx.mesh.Mesh
+        3D `dolfinx` tetrahedral mesh corresponding to the trajectory arrays.
+    m_cell_traj : ndarray of shape `(n_frames, num_cells)`
+        Cell-wise crowd density values for each time index `0 .. n_frames - 1`.
+    u_cell_traj : ndarray of shape `(n_frames, num_cells)`
+        Cell-wise value-function values for each time index `0 .. n_frames - 1`.
+    neg_grad_traj : ndarray of shape `(n_frames, num_cells, 3)`
+        Cell-wise negative value-function gradients `-grad(u)` for each frame.
+    output_file : str or Path
+        Destination video path (for example `.mp4` or `.gif`). Parent
+        directories are created automatically if missing.
+    dt : float, default=0.1
+        Simulation time step duration in seconds between trajectory indices.
+    slice_z : float, default=15.0
+        Elevation `z` (meters) of the horizontal cross-section slice plane.
+    field : {"density", "value_function"}, default="density"
+        Scalar field mapped onto the slice when `layout="single"`.
+    layout : {"single", "side_by_side"}, default="single"
+        Subplot layout mode (`"single"` for one 3D view; `"side_by_side"` for
+        `density` on the left panel and `value_function` on the right).
+    orbit_azimuth_per_frame : float, default=0.0
+        Degrees to increment camera azimuth per rendered frame (`0.0` keeps a
+        fixed isometric camera angle).
+    fps : int, default=15
+        Playback frame rate in frames per second.
+    stride : int, default=1
+        Step increment when sampling frames (`1` renders every frame; `2`
+        renders every second frame). The final frame is always included.
+    quality : int, default=5
+        Video encoding quality passed to `plotter.open_movie` (typically 0–10).
+    gif_fallback : bool, default=True
+        If True and `output_file` ends in `.mp4`, automatically fall back to a
+        `.gif` file when `.mp4` movie initialization or frame writing fails
+        due to missing `imageio-ffmpeg` or FFmpeg binaries.
+    start_pos : tuple of float, optional
+        Optional `(x, y, z)` coordinates for the initial swarm marker.
+    goal_pos : tuple of float, optional
+        Optional static `(x, y, z)` goal marker used when
+        `goal_trajectories` is not provided.
+    goal_trajectories : ndarray of shape `(n_frames, num_goals, 3)`, optional
+        Time-varying 3D goal coordinates across frames.
+    goal_saturated : ndarray of shape `(n_frames, num_goals)`, optional
+        Boolean capacity-saturation flags per frame and goal (`True` colors the
+        goal marker red `#ff2222`; otherwise cyan `#00f2fe`).
+    show_centroids : bool, default=True
+        If True, computes mass-weighted swarm centroids across time and draws
+        the connecting trajectory line plus a current-frame centroid sphere.
+
+    Returns
+    -------
+    out_path : Path
+        Resolved path to the rendered output file (`.mp4` or `.gif`).
+
+    Raises
+    ------
+    ValueError
+        If `field` is not `'density'` or `'value_function'`, if `layout` is
+        not `'single'` or `'side_by_side'`, or if `stride < 1`.
+    """
+    if field not in ("density", "value_function"):
+        raise ValueError(
+            f"Unsupported field '{field}'. Expected 'density' or 'value_function'."
+        )
+    if layout not in ("single", "side_by_side"):
+        raise ValueError(
+            f"Unsupported layout '{layout}'. Expected 'single' or 'side_by_side'."
+        )
+    if stride < 1:
+        raise ValueError(f"stride must be >= 1, got {stride}.")
+
+    pv.OFF_SCREEN = True
+    out_path = Path(output_file)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    m_cell_traj = np.asarray(m_cell_traj, dtype=np.float64)
+    u_cell_traj = np.asarray(u_cell_traj, dtype=np.float64)
+    neg_grad_traj = np.asarray(neg_grad_traj, dtype=np.float64)
+
+    n_total = m_cell_traj.shape[0]
+    frame_indices = list(range(0, n_total, stride))
+    if frame_indices and frame_indices[-1] != n_total - 1:
+        frame_indices.append(n_total - 1)
+
+    def _compute_clim(arr: np.ndarray) -> list[float]:
+        sub = arr[frame_indices]
+        vmin = float(np.min(sub))
+        vmax = float(np.max(sub))
+        if np.isclose(vmin, vmax):
+            vmax = vmin + 1e-6
+        return [vmin, vmax]
+
+    clim_m = _compute_clim(m_cell_traj)
+    clim_u = _compute_clim(u_cell_traj)
+    clim_primary = clim_m if field == "density" else clim_u
+
+    base_grid = _domain_to_pyvista_grid(domain)
+
+    # Precompute mass-weighted center-of-mass trajectory across all frames
+    centroids: np.ndarray | None = None
+    if show_centroids and n_total > 0:
+        cell_centers = base_grid.cell_centers().points
+        cell_vols = base_grid.compute_cell_sizes(
+            length=False, area=False, volume=True
+        ).cell_data["Volume"]
+        weights = m_cell_traj * cell_vols[None, :]
+        masses = np.sum(weights, axis=1)
+        centroids = np.zeros((n_total, 3), dtype=np.float64)
+        fallback_center = np.mean(cell_centers, axis=0)
+        for idx in range(n_total):
+            if masses[idx] > 1e-12:
+                centroids[idx] = (
+                    np.sum(weights[idx, :, None] * cell_centers, axis=0) / masses[idx]
+                )
+            else:
+                centroids[idx] = fallback_center
+
+    shared_kwargs: dict[str, Any] = {
+        "csg_domain": csg_domain,
+        "base_grid": base_grid,
+        "m_cell_traj": m_cell_traj,
+        "u_cell_traj": u_cell_traj,
+        "neg_grad_traj": neg_grad_traj,
+        "frame_indices": frame_indices,
+        "n_total": n_total,
+        "dt": dt,
+        "slice_z": slice_z,
+        "field": field,
+        "layout": layout,
+        "orbit_azimuth_per_frame": orbit_azimuth_per_frame,
+        "fps": fps,
+        "quality": quality,
+        "clim_m": clim_m,
+        "clim_u": clim_u,
+        "clim_primary": clim_primary,
+        "start_pos": start_pos,
+        "goal_pos": goal_pos,
+        "goal_trajectories": goal_trajectories,
+        "goal_saturated": goal_saturated,
+        "centroids": centroids,
+        "show_centroids": show_centroids,
+    }
+
+    try:
+        return _render_movie_to_target(target_path=out_path, **shared_kwargs)
+    except (ImportError, OSError, RuntimeError) as exc:
+        if gif_fallback and out_path.suffix.lower() == ".mp4":
+            gif_path = out_path.with_suffix(".gif")
+            logger.warning(
+                "MP4 encoding failed (%s); falling back to GIF at '%s'.",
+                exc,
+                gif_path,
+            )
+            return _render_movie_to_target(target_path=gif_path, **shared_kwargs)
+        raise
 
 
 def render_3d_video_from_vtx(
@@ -578,6 +717,7 @@ def render_3d_video_from_vtx(
     fps: int = 15,
     stride: int = 1,
     quality: int = 5,
+    gif_fallback: bool = True,
     start_pos: tuple[float, float, float] | None = None,
     goal_pos: tuple[float, float, float] | None = None,
     show_centroids: bool = True,
@@ -625,6 +765,8 @@ def render_3d_video_from_vtx(
         Frame stride for subsampling time steps (`1` renders all frames).
     quality : int, default=5
         Video encoding quality setting (0–10).
+    gif_fallback : bool, default=True
+        Whether to fall back to `.gif` if `.mp4` encoding fails.
     start_pos : tuple of float, optional
         Optional `(x, y, z)` coordinates for the starting swarm marker.
     goal_pos : tuple of float, optional
@@ -693,6 +835,7 @@ def render_3d_video_from_vtx(
             fps=fps,
             stride=stride,
             quality=quality,
+            gif_fallback=gif_fallback,
             start_pos=start_pos,
             goal_pos=goal_pos,
             goal_trajectories=goal_trajs,
@@ -719,6 +862,7 @@ def render_3d_video_from_solver(
     fps: int = 15,
     stride: int = 1,
     quality: int = 5,
+    gif_fallback: bool = True,
     start_pos: tuple[float, float, float] | None = None,
     goal_pos: tuple[float, float, float] | None = None,
     show_centroids: bool = True,
@@ -755,6 +899,8 @@ def render_3d_video_from_solver(
         Frame stride for subsampling time steps (`1` renders every frame).
     quality : int, default=5
         Video encoding quality setting (0–10).
+    gif_fallback : bool, default=True
+        Whether to fall back to `.gif` if `.mp4` encoding fails.
     start_pos : tuple of float, optional
         Optional `(x, y, z)` coordinates for the initial swarm marker.
     goal_pos : tuple of float, optional
@@ -803,6 +949,7 @@ def render_3d_video_from_solver(
         fps=fps,
         stride=stride,
         quality=quality,
+        gif_fallback=gif_fallback,
         start_pos=start_pos,
         goal_pos=goal_pos,
         goal_trajectories=goal_trajs,

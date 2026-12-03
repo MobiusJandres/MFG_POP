@@ -8,7 +8,7 @@ Pipeline Stages
 ---------------
 1. **Configuration Loading**: Parses YAML simulation settings (domain geometry,
    obstacle boxes, physical diffusion/congestion weights, Picard solver tolerances,
-   and 3D dynamic/capacity-limited goal definitions).
+   optional video settings, and 3D dynamic/capacity-limited goal definitions).
 2. **3D Mesh Construction**: Builds a volumetric tetrahedral mesh via Gmsh's
    OpenCASCADE kernel (`CSGDomain3D`) and partitions it across MPI ranks in
    FEniCSx (`dolfinx`).
@@ -17,16 +17,20 @@ Pipeline Stages
 4. **Coupled HJB-KFP Picard Solve**: Runs `MFGFEMSolver.run_picard_system` with
    live `tqdm` progress bars tracking outer Picard iterations, inner backward
    Hamilton-Jacobi-Bellman (HJB) sweeps, and forward Kolmogorov-Fokker-Planck
-   (KFP) sweeps, alongside real-time space-time $L^2$ residual telemetry.
-5. **Scientific Output & Visualization**: Exports time-series trajectories to
-   ADIOS2 VTX (`.bp`) archives for ParaView and renders a PyVista 3D slice PNG
-   with velocity vector glyphs, obstacle wireframes, goal markers, and center-
-   of-mass trajectories.
+   (KFP) sweeps, alongside real-time space-time L2 residual telemetry.
+5. **Scientific Output, Trajectory Archive & Visualization**: Exports time-series
+   trajectories to ADIOS2 VTX (`.bp`) archives for ParaView, renders a PyVista
+   3D slice PNG with velocity vector glyphs, obstacle wireframes, goal markers,
+   and center-of-mass trajectories, and optionally saves `trajectory_data.npz`
+   and renders an `.mp4` animation via `mfgames.video_3d` when requested.
 
 Usage
 -----
 Run with default configuration:
     pixi run python examples/run_3d_simulation.py
+
+Run with automatic post-export video rendering:
+    pixi run python examples/run_3d_simulation.py --make-video --video-fps 15 --video-stride 1
 
 Run with a custom configuration file or disable off-screen PyVista rendering:
     pixi run python examples/run_3d_simulation.py --config configs/mfg_3d_skyscrapers.yml --no-plot
@@ -35,11 +39,13 @@ Run with a custom configuration file or disable off-screen PyVista rendering:
 from __future__ import annotations
 
 import argparse
+import gc
 import logging
+import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
-import os, sys, warnings
 
 import numpy as np
 import yaml
@@ -49,6 +55,11 @@ from mpi4py import MPI
 from mfgames.fem_solver import MFGFEMSolver
 from mfgames.geometry_3d import CSGDomain3D
 from mfgames.plotting_3d import MFGPlotter3D
+from mfgames.video_3d import (
+    _compute_gradient_vectors_on_cells,
+    _extract_cell_values,
+    render_3d_video_from_vtx,
+)
 
 try:
     from tqdm import tqdm
@@ -104,7 +115,9 @@ def parse_args() -> argparse.Namespace:
     Returns
     -------
     args : argparse.Namespace
-        Parsed CLI arguments containing `config`, `slice_z`, `no_plot`, and `quiet`.
+        Parsed CLI arguments controlling configuration path, slice elevation,
+        static image rendering, progress verbosity, and optional video
+        generation (`--make-video`, `--video-fps`, `--video-stride`).
     """
     parser = argparse.ArgumentParser(
         description="Run 3D FEniCSx Mean Field Game simulation with live progress tracking."
@@ -133,6 +146,27 @@ def parse_args() -> argparse.Namespace:
         default=False,
         help="Suppress INFO log messages and progress bars.",
     )
+    parser.add_argument(
+        "--make-video",
+        action="store_true",
+        default=None,
+        help=(
+            "Save trajectory_data.npz alongside .bp files and render an off-screen "
+            "animation (swarm_evolution.mp4) after simulation completion."
+        ),
+    )
+    parser.add_argument(
+        "--video-fps",
+        type=int,
+        default=15,
+        help="Frames per second for the rendered video when --make-video is set (default: 15).",
+    )
+    parser.add_argument(
+        "--video-stride",
+        type=int,
+        default=1,
+        help="Frame step stride when --make-video is set (default: 1).",
+    )
     return parser.parse_args()
 
 
@@ -149,7 +183,7 @@ def build_progress_tracker(
 
     Constructs:
     - An outer progress bar over Picard fixed-point iterations (`1 .. max_iters`),
-      updating its postfix with the current relative space-time $L^2$ residual and
+      updating its postfix with the current relative space-time L2 residual and
       target convergence tolerance.
     - An inner progress bar over backward HJB and forward KFP time steps
       (`2 * num_pops * Nt` total PDE solves per outer iteration).
@@ -163,7 +197,7 @@ def build_progress_tracker(
     nt : int
         Number of discrete time intervals (`Nt`).
     tolerance : float
-        Target relative $L^2$ convergence tolerance displayed in the status bar.
+        Target relative L2 convergence tolerance displayed in the status bar.
     logger : logging.Logger
         Logger used when `tqdm` is unavailable or `enabled=False`.
     enabled : bool, default=True
@@ -248,14 +282,95 @@ def build_progress_tracker(
     return outer_bar, inner_bar, _on_progress
 
 
+def _save_trajectory_archive(
+    npz_path: Path,
+    solver: MFGFEMSolver,
+    domain: Any,
+    dt: float,
+    pop_idx: int = 0,
+) -> Path:
+    """
+    Extract cell-wise trajectories and `-grad(u)` vectors and save to `.npz`.
+
+    Persists `m_cell_traj`, `u_cell_traj`, `neg_grad_traj`, `dt`, and (when
+    present on the population's `Goal` manager) `goal_trajectories` and
+    `goal_saturated` so `mfgames.video_3d.render_3d_video_from_vtx` can render
+    animations from disk without re-running the Picard solver.
+
+    Parameters
+    ----------
+    npz_path : Path
+        Destination `.npz` file path.
+    solver : MFGFEMSolver
+        Solved 3D Mean Field Game solver instance.
+    domain : dolfinx.mesh.Mesh
+        3D tetrahedral mesh used by `solver`.
+    dt : float
+        Simulation time step duration in seconds.
+    pop_idx : int, default=0
+        Population index to serialize.
+
+    Returns
+    -------
+    npz_path : Path
+        Path to the saved compressed `.npz` archive.
+    """
+    pop_state = solver.pop_states[pop_idx]
+    num_cells = domain.topology.index_map(domain.topology.dim).size_local
+
+    m_cell_traj = np.asarray(
+        [
+            _extract_cell_values(f_m, num_cells, domain, solver.V, solver.W)
+            for f_m in pop_state["m_traj"]
+        ],
+        dtype=np.float64,
+    )
+    u_cell_traj = np.asarray(
+        [
+            _extract_cell_values(f_u, num_cells, domain, solver.V, solver.W)
+            for f_u in pop_state["u_traj"]
+        ],
+        dtype=np.float64,
+    )
+    neg_grad_traj = np.asarray(
+        [
+            _compute_gradient_vectors_on_cells(f_u, domain, solver.V)
+            for f_u in pop_state["u_traj"]
+        ],
+        dtype=np.float64,
+    )
+
+    save_kwargs: dict[str, Any] = {
+        "m_cell_traj": m_cell_traj,
+        "u_cell_traj": u_cell_traj,
+        "neg_grad_traj": neg_grad_traj,
+        "dt": np.array(float(dt), dtype=np.float64),
+    }
+
+    goal_mgr = pop_state.get("goal")
+    if goal_mgr is not None and goal_mgr.Y_trajectories is not None:
+        save_kwargs["goal_trajectories"] = np.asarray(
+            goal_mgr.Y_trajectories, dtype=np.float64
+        )
+        save_kwargs["goal_saturated"] = np.asarray(
+            goal_mgr.is_saturated, dtype=bool
+        )
+
+    npz_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(npz_path, **save_kwargs)
+    return npz_path
+
+
 def main() -> None:
     """
     Execute the complete 3D FEniCSx Mean Field Game workflow.
 
     Reads the YAML configuration, builds the 3D tetrahedral mesh, initializes
     the `DG0` crowd density, executes the coupled HJB-KFP Picard solver with
-    live progress reporting, exports VTX trajectories, and renders diagnostic
-    visualizations.
+    live progress reporting, exports VTX trajectories, renders a diagnostic
+    PyVista slice PNG, and optionally saves `trajectory_data.npz` and renders
+    an off-screen video when `--make-video` (or `make_video: true` in YAML)
+    is enabled.
     """
     args = parse_args()
     comm = MPI.COMM_WORLD
@@ -347,12 +462,13 @@ def main() -> None:
     max_iters = int(cfg.get("max_iters", 30))
     tolerance = float(cfg.get("tolerance", 1e-4))
     nt = int(cfg["Nt"])
+    dt = float(cfg["T"]) / nt
 
     logger.info(
         "Compiling UFL/PETSc forms (T=%.1fs, Nt=%d, dt=%.3fs, nu=%.3f, theta=%.2f)...",
         float(cfg["T"]),
         nt,
-        float(cfg["T"]) / nt,
+        dt,
         float(cfg.get("nu", 0.5)),
         float(cfg.get("relaxation_theta", 0.3)),
     )
@@ -404,16 +520,18 @@ def main() -> None:
     solver.export_vtx(out_dir)
     logger.info("Exported VTX archives in %.2fs.", time.time() - t_export)
 
+    start_xyz = (start_blob[0], start_blob[1], start_blob[2])
+    goal_xyz = (
+        tuple(float(v) for v in goal_configs[0]["position"])
+        if goal_configs
+        else None
+    )
+
+    plotter: MFGPlotter3D | None = None
     if comm.size == 1 and not args.no_plot:
         t_plot = time.time()
         plotter = MFGPlotter3D(csg, solver)
         centroids = plotter.compute_centroids()
-        start_xyz = (start_blob[0], start_blob[1], start_blob[2])
-        goal_xyz = (
-            tuple(float(v) for v in goal_configs[0]["position"])
-            if goal_configs
-            else None
-        )
 
         logger.info(
             "Swarm centroid trajectory: (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f)",
@@ -434,16 +552,74 @@ def main() -> None:
             start_pos=start_xyz,
             goal_pos=goal_xyz,
         )
-        logger.info("Saved 3D PyVista slice image to '%s' (%.2fs).", slice_path, time.time() - t_plot)
+        logger.info(
+            "Saved 3D PyVista slice image to '%s' (%.2fs).",
+            slice_path,
+            time.time() - t_plot,
+        )
     elif comm.size > 1:
         logger.info("MPI run detected (%d ranks): skipped serial PyVista rendering.", comm.size)
 
+    # -------------------------------------------------------------------------
+    # Stage 5: Optional Trajectory Archive (.npz) & Post-Export Video Rendering
+    # -------------------------------------------------------------------------
+    make_video = (
+        args.make_video
+        if args.make_video is not None
+        else bool(cfg.get("make_video", False))
+    )
+    if comm.size == 1 and make_video:
+        t_npz = time.time()
+        npz_path = out_dir / "trajectory_data.npz"
+        logger.info("Saving trajectory archive to '%s'...", npz_path)
+        _save_trajectory_archive(
+            npz_path=npz_path,
+            solver=solver,
+            domain=domain,
+            dt=dt,
+            pop_idx=0,
+        )
+        logger.info("Saved trajectory archive in %.2fs.", time.time() - t_npz)
+
+        t_vid = time.time()
+        video_path = out_dir / "swarm_evolution.mp4"
+        logger.info(
+            "Rendering 3D video from saved trajectories to '%s' (fps=%d, stride=%d)...",
+            video_path,
+            args.video_fps,
+            args.video_stride,
+        )
+        render_3d_video_from_vtx(
+            csg_domain=csg,
+            domain=domain,
+            density_bp_path=out_dir / "mfg_swarm_density.bp",
+            value_bp_path=out_dir / "mfg_value_function.bp",
+            output_file=video_path,
+            dt=dt,
+            slice_z=args.slice_z,
+            field="density",
+            fps=args.video_fps,
+            stride=args.video_stride,
+            start_pos=start_xyz,
+            goal_pos=goal_xyz,
+            show_centroids=True,
+            trajectory_npz_path=npz_path,
+        )
+        logger.info("Saved 3D trajectory video in %.2fs.", time.time() - t_vid)
+
     logger.info("3D simulation completed in %.2fs total.", time.time() - wall_start)
-    
+
+    # Clean up PETSc/DOLFINx/PyVista references and flush streams before exit
     del plotter
     del solver
+    del domain
+    del csg
+    gc.collect()
     sys.stdout.flush()
     sys.stderr.flush()
+
+    if os.environ.get("MFG_FORCE_OS_EXIT", "0") == "1":
+        os._exit(0)
 
 
 if __name__ == "__main__":

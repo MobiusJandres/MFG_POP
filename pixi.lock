@@ -38,6 +38,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/fonts-conda-forge-1-hc364b38_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/idna-3.20-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/imageio-2.38.2-pyh5ded981_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/imageio-ffmpeg-0.8.2-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/ipython-9.19.1-pyh53cf698_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/ipython_pygments_lexers-1.1.1-pyh5ded981_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/ipywidgets-8.1.9-pyhd8ed1ab_0.conda
@@ -631,6 +632,18 @@ packages:
   run_exports: {}
   size: 321586
   timestamp: 1794826636502
+- conda: https://conda.anaconda.org/conda-forge/noarch/imageio-ffmpeg-0.8.2-pyhd8ed1ab_0.conda
+  sha256: add3ce773f2f9c0f88cb72d9972474e3359f08b28ae560623be6509a3a257073
+  md5: 93e667cb06e8b14e23198a60523fcf3f
+  depends:
+  - ffmpeg
+  - python >=3.11
+  - setuptools
+  license: BSD-2-Clause
+  license_family: BSD
+  run_exports: {}
+  size: 23352
+  timestamp: 1796031103155
 - conda: https://conda.anaconda.org/conda-forge/noarch/ipython-9.19.1-pyh53cf698_0.conda
   sha256: f29d63b42c136d8e56d357d1041636983445fcd2ec6a67c4b0a6f7a8a0a16252
   md5: 241c5b1baacb450572e47c369905acc0

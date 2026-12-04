@@ -1,40 +1,40 @@
 # mfgames
 
-A Python library for solving **Mean Field Games (MFG)** with applications to multi-agent coordination, crowd dynamics, and multi-population interactions. Supports neutral public-facing scenarios such as traffic flow optimization, evacuation planning, moving-goal coordination, and competitive/cooperative population systems. Built with Numba-accelerated finite difference methods for fast, scalable simulations.
+A Python library for solving **Mean Field Games (MFG)** with applications to multi-agent coordination, crowd dynamics, and multi-population interactions. Supports neutral public-facing scenarios such as traffic flow optimization, transit coordination, moving-target tracking, urban skybridge flow, and competitive or cooperative population systems. Built with Numba-accelerated finite difference solvers for 2D grids alongside an unstructured 3D finite-element solver stack (`dolfinx`, Gmsh, and PyVista).
 
 ## Overview
 
-**mfgames** implements numerical solvers for coupled Hamilton-Jacobi-Bellman (HJB) and Kolmogorov-Fokker-Planck (KFP) partial differential equation systems using Picard iteration. The library models large-scale agent populations as continuous density fields evolving under optimal control strategies with congestion effects.
+**mfgames** implements numerical solvers for coupled Hamilton-Jacobi-Bellman (HJB) and Kolmogorov-Fokker-Planck (KFP) partial differential equation systems using Picard iteration. The library models large agent populations as continuous density fields evolving under optimal control strategies with congestion effects, multi-population coupling, capacity-limited destinations, and dynamic reactive targets.
 
 ### What Problems Does It Solve?
 
-- **Crowd Traffic Flow**: Model evacuation dynamics through moving doors with congestion penalties
-- **Multi-Population Interactions**: Couple multiple agent populations with distinct objectives and interaction costs
-- **Crowd Dynamics with Obstacles**: Handle complex geometries imported from MovingAI benchmark maps
+- **Crowd & Transit Flow**: Model movement through static or moving openings and building canyons with congestion penalties and capacity-limited hubs
+- **Multi-Population Interactions**: Couple multiple agent populations with distinct objectives, self-congestion, and cross-population interaction matrices
+- **Spatial & 3D Geometry Scenarios**: Handle MovingAI benchmark maps in 2D and volumetric tetrahedral meshes with building obstacles in 3D
 
 ## Features
 
 - **Representative Workflows**:
-  - Traffic evacuation with static or moving exits
-  - Moving-goal scenarios using reactive or prescribed goal trajectories
-  - Multi-population games with coupled dynamics
+  - Crowd and transit flow with static or moving exits/hubs
+  - Dynamic-target scenarios using reactive (crowd-repelled) or prescribed goal trajectories
+  - Multi-population games with coupled dynamics and 3D urban skybridge transit
 
-- **Flexible Goal Types**:
-  - Stationary goals
+- **Flexible Goal & Hub Types**:
+  - Stationary goals and capacity-limited hubs with saturation tracking and optional post-saturation freezing
   - Prescribed trajectories (user-defined parametric paths)
-  - Evader (reactive goals using heuristic repulsive force dynamics)
+  - Reactive moving targets (`evader` kinematics driven by local crowd density repulsion)
 
 - **Numerics**:
-  - Numba JIT compilation for sparse matrix assembly
-  - Implicit finite difference schemes with upwind discretization
-  - Picard iteration for nonlinear coupling with under-relaxation
+  - 2D finite difference scheme with Numba JIT compilation for sparse matrix assembly
+  - 3D `dolfinx` finite-element / finite-volume Picard solver over Gmsh tetrahedral meshes
+  - Implicit time-stepping schemes with upwind discretization and Picard under-relaxation
 
-- **YAML-Driven Configuration**: Declarative experiment setup with support for mathematical expressions in goal trajectories
+- **YAML-Driven Configuration**: Declarative experiment setup with support for mathematical expressions in goal trajectories and multi-population settings
 
-- **Comprehensive Visualization**:
-  - Density and value function heatmaps
-  - Time-evolution animations (GIF/MP4)
-  - Dynamic goal trajectory overlays
+- **Comprehensive Visualization & Video Export**:
+  - 2D density and value-function heatmaps, snapshot dashboards, and GIF/MP4 animations
+  - 3D off-screen PyVista slice rendering with `-grad(u)` velocity glyphs, obstacle wireframes, centroid paths, and capacity-saturation markers
+  - Reusable 3D trajectory video rendering (`video_3d.py`) supporting single or side-by-side layouts, camera azimuth orbit, multi-population `.npz` archives, and automatic `.gif` fallback when MP4 encoding is unavailable
 
 ## Mathematical Background
 
@@ -51,72 +51,95 @@ Mean Field Games model large populations of rational agents making optimal decis
 ```
 
 Where:
-- `u(x,t)`: Value function (cost-to-go to reach goals)
-- `m(x,t)`: Agent density distribution
+- `u(x,t)`: Value function (cost-to-go toward goals)
+- `m(x,t)`: Population density distribution
 - `H(x,m,p)`: Hamiltonian encoding control cost and congestion effects
-- `g(x)`: Running cost (distance to goals, obstacle penalties)
-- `ν`: Diffusion coefficient (agent randomness)
+- `g(x)`: Running cost (distance to goals, obstacle and congestion penalties)
+- `ν`: Diffusion coefficient (stochastic dispersion)
 
-The **congestive Hamiltonian** used in this library:
+The **congestive Hamiltonian** used in the 2D finite difference solver:
 ```
 H(x, m, p) = -8|p|²/(1+m)^(3/4) + 1/3200
 ```
 
-This models agents moving optimally toward low-cost regions while slowing down in congested areas.
+This models agents moving toward lower-cost regions while slowing down in higher-density areas.
 
 ### Numerical Scheme
 
-- **Spatial Discretization**: 5-point finite difference stencil on Cartesian grids
-- **Time Discretization**: Implicit backward Euler for HJB, implicit forward Euler for KFP
-- **Coupling**: Picard iteration alternates solving HJB (backward in time) and KFP (forward in time) until convergence
+- **2D Spatial & Temporal Discretization**: 5-point finite difference stencil on Cartesian grids; implicit backward Euler for HJB and implicit forward Euler for KFP
+- **3D Discretization**: Unstructured tetrahedral meshes via Gmsh (`CSGDomain3D`) solved with `MFGFEMSolver` in `dolfinx`
+- **Coupling**: Picard iteration alternates solving HJB (backward in time) and KFP (forward in time) with under-relaxation until convergence
 - **Boundary Conditions**:
-  - Dirichlet at exits/doors (u = 0)
-  - Neumann at solid walls (zero normal derivative)
+  - Dirichlet conditions at designated exits (`u = 0` in 2D exit modes)
+  - Neumann (zero-flux / reflective) behavior at domain boundaries and solid obstacles
 
 ## Application Domains
 
 This library provides a general mathematical framework applicable to diverse coordination problems while keeping interfaces and examples domain-neutral:
 
 ### Civilian & Research Applications
-- **Urban Planning**: Evacuation route design, pedestrian flow optimization
-- **Transportation**: Traffic management, autonomous vehicle coordination
-- **Ecology**: Wildlife migration modeling, predator-prey dynamics
-- **Robotics**: Multi-robot coordination, group path planning
-- **Economics**: Market dynamics, resource allocation games
-- **Crowd Management**: Event planning, venue design, public safety
+- **Urban Planning**: Transit corridor design, pedestrian and commuter flow optimization
+- **Transportation**: Traffic management, shuttle/pod coordination, multi-level skybridge routing
+- **Ecology**: Wildlife migration modeling, resource-avoidance and movement dynamics
+- **Robotics**: Multi-robot coordination, group path planning, dynamic target tracking
+- **Economics**: Market dynamics, congestion pricing, resource allocation games
+- **Crowd Management**: Venue flow planning, hub capacity analysis, public safety
 
 ### Mathematical Framework
 The underlying Mean Field Games theory is domain-agnostic. The same numerical solvers apply across scenarios by adjusting initial conditions, population couplings, goal configurations, and cost functions. Mission- or team-specific scenario semantics belong in downstream application layers rather than in this public engine.
 
 ## Installation
 
+Working with **`uv`** is the default approach across platforms, while **`pixi`** is recommended on macOS when managing compiled MPI / PETSc / FEniCSx (`dolfinx`) / Gmsh / PyVista dependencies cleanly.
+
 ### Requirements
 
-- Python ≥ 3.11
-- Core dependencies: `numpy`, `scipy`, `numba`, `matplotlib`, `pyyaml`, `pillow`
-- Optional: `imageio` for MP4 video export
+- Python ≥ 3.13, < 3.15
+- Core 2D dependencies: `numpy`, `scipy`, `numba`, `matplotlib`, `pyyaml`, `pillow`, `imageio`
+- Optional 3D dependencies (`fem3d` extra): `gmsh`, `fenics-dolfinx`, `ufl`, `mpi4py`, `petsc4py`, `pyvista`, `ipywidgets`
+- Optional dev tools (`dev` group): `pytest`, `pytest-cov`, `mypy`, `ruff`
 
-### Using uv (Recommended)
+### Using `uv` (Default)
 
 ```bash
 # Clone the repository
 git clone https://github.com/c-JAndres/MFG_POP.git
 cd MFG_POP
 
-# Install with uv (includes all dependencies)
+# Create virtual environment and install core dependencies with uv
 uv sync
 
-# Activate virtual environment
+# Optional: Install 3D FEM/FVM and PyVista visualization dependencies
+uv sync --extra fem3d
+
+# Optional: Install development and testing tools (pytest, mypy, ruff)
+uv sync --group dev
+
+# Activate the virtual environment (or prefix commands with `uv run`)
 source .venv/bin/activate
 ```
 
-### Using pip
+### Using `pixi` (Recommended on macOS)
+
+On macOS (`osx-arm64`), `pixi` is the recommended way to provision the full scientific stack—including MPI (`openmpi`), PETSc, `dolfinx`, Gmsh, and PyVista—in a reproducible environment without manual system library setup:
+
+```bash
+# Install pixi if not already installed (https://pixi.sh)
+# Then install the default environment from the repository
+pixi install
+
+# Run scripts, tests, or CLI tools inside the pixi environment
+pixi run python examples/run_3d_skybridge_transit.py
+pixi run pytest tests/test_3d_numerical_consistency.py -v
+```
+
+### Using `pip`
 
 ```bash
 pip install -e .
 
-# Optional: Install video export support
-pip install -e ".[video]"
+# Optional: Install 3D solver and PyVista visualization support
+pip install -e ".[fem3d]"
 
 # Optional: Install development tools
 pip install -e ".[dev]"
@@ -124,7 +147,7 @@ pip install -e ".[dev]"
 
 ## Quick Start
 
-### Basic Traffic Evacuation
+### Basic 2D Flow & Evacuation
 
 ```python
 from mfgames import MAP2PDE, MFGSolver, MFGPlotter
@@ -154,31 +177,35 @@ plotter.create_movie(frame_dir="frames", output_file="simulation.gif", fps=15)
 
 ### Running Example Scripts
 
-The repository includes three ready-to-run examples:
+The repository includes ready-to-run examples for 2D and 3D workflows:
 
 ```bash
-# 1. Traffic evacuation (50m × 50m room with exit doors)
-python examples/run_mfg_traffic.py
+# 1. 2D flow / exit dynamics (50m × 50m domain)
+uv run python examples/run_mfg_traffic.py
 
-# 2. Dynamic multi-agent coordination on MovingAI maps
-python examples/run_map_simulation.py
+# 2. 2D dynamic coordination on MovingAI maps
+uv run python examples/run_map_simulation.py
 
-# 3. Generalized multi-population example
-python examples/run_2pop.py
+# 3. 2D generalized multi-population example
+uv run python examples/run_2pop.py
+
+# 4. 3D simulation with optional video rendering
+uv run python examples/run_3d_simulation.py --make-video
+
+# 5. 3D multi-population urban skybridge transit scenario
+uv run python examples/run_3d_skybridge_transit.py --config configs/mfg_3d_skybridge_transit.yml
 ```
-
-All scripts read configuration from `configs/*.yml` and save outputs to `results/<timestamp>/`.
 
 ## Examples
 
-### 1. Traffic Evacuation (`examples/run_mfg_traffic.py`)
+### 1. Flow & Exit Dynamics (`examples/run_mfg_traffic.py`)
 
-Models crowd evacuation through exit doors with congestion effects.
+Models density evolution through openings with congestion effects.
 
 **Key Features**:
-- Static or moving door trajectories (configurable via YAML)
-- Positive obstacle penalty (repulsive potential)
-- Exits absorb mass (`goals_are_exits=True`)
+- Static or moving opening trajectories (configurable via YAML)
+- Tunable obstacle potential
+- Optional mass absorption at exits (`goals_are_exits=True`)
 
 **Configuration** (`configs/mfg_traffic.yml`):
 ```yaml
@@ -197,13 +224,13 @@ goals_are_exits: true
 
 ### 2. Dynamic Multi-Agent Coordination (`examples/run_map_simulation.py`)
 
-Models populations interacting with dynamic goals that respond to agent density distributions. Goals optimize trajectories based on repulsive potential fields, enabling scenarios such as evacuation routing with adaptive exit selection, wildlife migration with avoidance behavior, and traffic flow with congestion-responsive routing.
+Models populations interacting with dynamic goals that respond to agent density distributions. Goals adjust trajectories based on repulsive potential fields, enabling scenarios such as adaptive route selection, wildlife movement with avoidance behavior, and congestion-responsive routing.
 
 **Key Features**:
-- Moving goals react to crowd density gradient
+- Moving goals react to local density distribution
 - Heterogeneous goal types (stationary, prescribed paths, reactive)
 - MovingAI map import for realistic obstacle layouts
-- Tunable obstacle penalty (repulsive or attractive depending on scenario)
+- Tunable obstacle potential depending on scenario
 
 **Configuration** (`configs/map_simulation.yml`):
 ```yaml
@@ -231,19 +258,17 @@ goals:
 
 #### Reactive Goal Dynamics: Repulsive Force Model
 
-The dynamic goal mode uses a computationally efficient **repulsive force model** for goals that respond to agent density distributions. This approach enables reactive behavior without full game-theoretic optimal control.
+The dynamic goal mode uses a computationally efficient **repulsive force model** for goals that respond to density distributions. This approach enables reactive behavior without solving nested game-theoretic optimal control problems.
 
 **Reactive Goal Implementation** (`mfgames/objectives.py`):
 
-Rather than solving a full game-theoretic optimal control problem, evaders use a **greedy repulsive force model**:
-
 1. **Repulsive Force Calculation**:
    ```python
-   # Compute inverse-square Coulomb-like repulsion from density field
-   F_x = Σ_grid [(x_evader - x_i) / (dist² + ε)] * m(x_i)
-   F_y = Σ_grid [(y_evader - y_i) / (dist² + ε)] * m(x_i)
+   # Compute inverse-square repulsion from density field
+   F_x = Σ_grid [(x_goal - x_i) / (dist² + ε)] * m(x_i)
+   F_y = Σ_grid [(y_goal - y_i) / (dist² + ε)] * m(x_i)
    ```
-   where m(x_i) is the crowd density at grid point i, and ε = 1e-3 prevents singularities.
+   where `m(x_i)` is the density at grid point `i`, and `ε = 1e-3` prevents singularities.
 
 2. **Velocity Normalization**:
    ```python
@@ -254,52 +279,52 @@ Rather than solving a full game-theoretic optimal control problem, evaders use a
 
 3. **Integration with MFG Solver**:
    - Each Picard iteration: HJB → KFP → **Goal Update** → repeat
-   - Crowd solves full HJB-KFP system with dynamic goal y(t)
-   - Goals respond myopically to current crowd distribution
-   - Under-relaxation applied to trajectories: y^(k) = θ·y_new + (1-θ)·y^(k-1)
+   - Population solves full HJB-KFP system with dynamic goal `y(t)`
+   - Goals respond myopically to current density distribution
+   - Under-relaxation applied to trajectories: `y^(k) = θ·y_new + (1-θ)·y^(k-1)`
 
 **Physical Interpretation**:
 
-The reactive goal moves **directly away from the weighted center of mass** of nearby crowd density. Closer agents contribute more strongly (inverse-square law), creating a "move to open space" behavior similar to electrostatic repulsion. This produces realistic reactive dynamics without solving nested optimal control problems.
+The reactive goal moves **directly away from the weighted center of mass** of nearby density. Closer mass contributes more strongly (inverse-square law), creating a movement away from dense clusters similar to electrostatic repulsion.
 
 **Comparison to Full Game-Theoretic Framework**:
 
-A rigorous **Major-Minor Mean Field Game** formulation (not currently implemented) would include:
+A full **Major-Minor Mean Field Game** formulation (not currently implemented) would include:
 
 - **Goal cost functional**: Minimize cumulative exposure to crowd dynamics + control effort penalty
 - **Pontryagin's Maximum Principle**: Derive optimal velocity via costate (adjoint) equations
 - **Backward-forward coupling**: Costate integrated backward from terminal cost, trajectory forward from initial position
-- **Nash Equilibrium**: Both crowd and reactive goals optimally respond to each other
+- **Nash Equilibrium**: Both population and reactive goals optimally respond to each other
 
 **Current Heuristic Benefits**:
-- ✅ **Fast**: One force summation per evader per timestep (~30 lines of code)
-- ✅ **Intuitive**: Clear physical interpretation (repulsive force)
-- ✅ **Stable**: No nested optimization or adjoint solvers required
-- ✅ **Tunable**: Single parameter `v_max` controls reactive-goal speed
+- **Fast**: One force summation per moving goal per timestep
+- **Intuitive**: Clear physical interpretation (repulsive force)
+- **Stable**: No nested optimization or adjoint solvers required
+- **Tunable**: Single parameter `v_max` controls reactive-goal speed
 
 **Full Optimal Control Trade-offs**:
-- ⚙️ **Optimal**: Game-theoretically provable best response
-- ⚙️ **Foresight**: Plans over full time horizon with terminal objectives
-- ⚠️ **Complex**: Requires costate solver, terminal cost specification, control penalty tuning
-- ⚠️ **Expensive**: Backward adjoint integration at each Picard iteration
+- **Optimal**: Game-theoretically provable best response
+- **Foresight**: Plans over full time horizon with terminal objectives
+- **Complex**: Requires costate solver, terminal cost specification, control penalty tuning
+- **Expensive**: Backward adjoint integration at each Picard iteration
 
 **Practical Use Cases**:
 
 The repulsive force model is well-suited for:
 - Interactive multi-agent coordination scenarios
 - Real-time simulation and decision support systems
-- Evacuation planning with dynamic exit selection
-- Wildlife conservation (modeling predator-prey interactions)
-- Crowd management with moving service points
-- Traffic routing with congestion-responsive signals
+- Dynamic routing with congestion-responsive destinations
+- Wildlife ecology (modeling species movement and avoidance)
+- Crowd flow planning with mobile service points
+- Traffic routing with adaptive signals
 
-For safety-critical systems requiring provable optimality or formal game-theoretic guarantees, implementing the full Major-Minor framework (costate equations, terminal costs, Pontryagin's Principle) would be the recommended extension.
+For applications requiring provable optimality or formal game-theoretic guarantees, implementing the full Major-Minor framework (costate equations, terminal costs, Pontryagin's Principle) is the recommended extension.
 
 **Configuration**:
 ```yaml
 goals:
   - type: "evader"
-    position: [x, y]      # Initial evader position
+    position: [x, y]      # Initial goal position
     v_max: 25.0           # Maximum reactive-goal velocity (m/s)
 ```
 
@@ -326,46 +351,62 @@ max_iters: 15
 
 **Outputs**: Printed solver diagnostics for multiple populations and a compact generalized solve example.
 
+### 4. Multi-Population 3D Urban Skybridge Transit (`examples/run_3d_skybridge_transit.py`)
+
+Demonstrates the 3D `dolfinx` / Gmsh / PyVista solver stack on a multi-level building geometry with two coupled populations (`commuter_pods` and `service_vehicles`), cross-population interaction weights, capacity-limited 3D hubs with saturation tracking and post-saturation position freezing, a dynamic crowd-repelled target node, VTX (`.bp`) export, `trajectory_data.npz` serialization, and optional video rendering.
+
 ## Package Structure
 
 ```
-mfgames/
-├── __init__.py          # Package exports
-├── problem.py           # MFGSolver, MFG2PopSolver (high-level OOP interface)
-├── solvers.py           # solveFP_2D, solveHJB_withM (low-level PDE solvers)
+src/mfgames/
+├── __init__.py          # Package exports and overview
+├── config.py            # Solver configuration options
+├── problem.py           # MFGSolver, MFG2PopSolver, MFGShadowLeaderSolver, Population
+├── solvers.py           # solveFP_2D, solveHJB_withM (low-level 2D PDE solvers)
 ├── numerics.py          # Numba-compiled matrix assembly and FD operators
-├── geometry.py          # MAP2PDE, MFGTrafficGeometry (spatial grids, obstacles)
-├── objectives.py        # Goal (dynamic goal management)
-├── plotting.py          # MFGPlotter (visualization and animation)
-└── time.py              # Timestamped directory utilities
+├── geometry.py          # MAP2PDE, MFGTrafficGeometry (2D spatial grids, obstacles)
+├── geometry_3d.py       # CSGDomain3D (3D Gmsh tetrahedral meshes and obstacles)
+├── fem_solver.py        # MFGFEMSolver (3D coupled HJB-KFP solver)
+├── objectives.py        # Goal (stationary, prescribed, and reactive goal management)
+├── plotting.py          # MFGPlotter, plot_snapshot, plot_progression (2D)
+├── plotting_3d.py       # MFGPlotter3D (3D slice and trajectory rendering)
+└── video_3d.py          # Off-screen 3D trajectory video rendering utilities
 ```
 
 ### Module Overview
 
-- **`problem.py`**: Object-oriented solvers wrapping the full Picard iteration workflow
-  - `MFGSolver`: Single-population traffic and dynamic coordination
+- **`problem.py`**: Object-oriented 2D solvers wrapping the Picard iteration workflow
+  - `MFGSolver`: Single-population flow and dynamic coordination
   - `MFG2PopSolver`: Two-population coupled system
+  - `MFGShadowLeaderSolver`: Best-response solver with frozen leader trajectories
+  - `Population`: Per-population configuration and state container
 
-- **`solvers.py`**: Low-level PDE solution routines called by `MFGSolver`
+- **`solvers.py`**: Low-level 2D PDE solution routines called by `MFGSolver`
   - `solveFP_2D()`: Forward Fokker-Planck density evolution
   - `solveHJB_withM()`: Backward Hamilton-Jacobi value function with Newton iteration
 
-- **`numerics.py`**: Numba-accelerated finite difference operators
+- **`numerics.py`**: Numba-accelerated 2D finite difference operators
   - `compute_FP_matrix_entries()`: Sparse COO assembly for KFP transport
   - `compute_HJB_matrix_entries()`: Sparse COO assembly for HJB system
   - `getFnU_2D()`: Nonlinear residual for Newton solver
 
-- **`geometry.py`**: Spatial domain setup
+- **`geometry.py` & `geometry_3d.py`**: Spatial domain setup
   - `MAP2PDE`: Import MovingAI maps, set custom initial densities, define goals
-  - `MFGTrafficGeometry`: Simple rectangular domains for evacuation scenarios
+  - `MFGTrafficGeometry`: Rectangular domains for flow scenarios
   - `create_moving_door_mask()`: Time-varying exit boundary conditions
+  - `CSGDomain3D`: 3D constructive solid geometry and tetrahedral mesh builder
 
-- **`objectives.py`**: Dynamic goal management
-  - `Goal`: Heterogeneous goal handler (stationary, prescribed, evader)
+- **`fem_solver.py`**: 3D Mean Field Game solver (`MFGFEMSolver`)
+  - Coupled backward HJB and forward KFP solves across multiple 3D populations
+  - Supports cross-population interaction matrices, shared or per-population hub capacity limits, and VTX (`.bp`) trajectory export
 
-- **`plotting.py`**: Visualization toolkit
-  - `MFGPlotter`: Generate heatmaps, snapshots, GIF/MP4 animations
-  - Supports overlaying evader trajectories on density fields
+- **`objectives.py`**: Dynamic goal and hub management
+  - `Goal`: Heterogeneous goal handler (stationary, prescribed, reactive moving targets, capacity saturation, and freezing)
+
+- **`plotting.py`, `plotting_3d.py`, & `video_3d.py`**: Visualization and animation toolkit
+  - `MFGPlotter`: 2D heatmaps, snapshots, GIF/MP4 animations
+  - `MFGPlotter3D`: 3D slice rendering with `-grad(u)` glyphs, obstacles, and centroids
+  - `video_3d.py`: Off-screen 3D video generation (`render_3d_video_from_trajectories`, `render_3d_video_from_vtx`, `render_3d_video_from_solver`) with side-by-side layout, camera orbit, multi-population `.npz` support, and `.gif` fallback
 
 ## Configuration
 
@@ -422,7 +463,7 @@ Expressions support:
 
 #### `MFGSolver`
 
-Main solver for single-population systems.
+Main solver for single-population 2D systems.
 
 ```python
 solver = MFGSolver(
@@ -469,7 +510,7 @@ mesh.set_custom_initial_blobs([(x, y, sigma, amplitude), ...])
 
 #### `MFGPlotter`
 
-Visualization toolkit for generating plots and animations.
+2D visualization toolkit for generating plots and animations.
 
 ```python
 plotter = MFGPlotter(pde_mesh_data=mesh, solver_instance=solver)
@@ -487,7 +528,7 @@ plotter.save_mp4(filename="anim.mp4", fps=30)  # Requires imageio
 
 ### Key Functions
 
-#### Low-Level PDE Solvers
+#### Low-Level 2D PDE Solvers
 
 ```python
 from mfgames.solvers import solveFP_2D, solveHJB_withM
@@ -506,7 +547,7 @@ U_new = solveHJB_withM(
 
 ### Numba JIT Compilation
 
-All performance-critical functions are decorated with `@jit(nopython=True, cache=True)`:
+All performance-critical 2D functions are decorated with `@jit(nopython=True, cache=True)`:
 
 - **First run**: ~30 seconds compilation time (cached for subsequent runs)
 - **Subsequent runs**: Near-C performance for sparse matrix assembly and FD operators
@@ -518,7 +559,7 @@ On a modern CPU (example: Intel i7-9700K):
 
 | Scenario | Grid Size | Time Steps | Picard Iters | Runtime |
 |----------|-----------|------------|--------------|---------|
-| Traffic | 75×75 | 600 | 25 | ~2 min |
+| Traffic / Flow | 75×75 | 600 | 25 | ~2 min |
 | Dynamic Coordination | 100×100 | 150 | 15 | ~3 min |
 | 2-Population | 75×75 | 150 | 15 | ~4 min |
 
@@ -532,26 +573,35 @@ On a modern CPU (example: Intel i7-9700K):
 ### Core Dependencies
 
 ```
-numpy >= 1.26.4        # Array operations and linear algebra
-scipy >= 1.10.1        # Sparse matrix solvers
-numba >= 0.66.0        # JIT compilation for performance
-matplotlib >= 3.11.1   # Visualization
-pyyaml >= 6.0.1        # Configuration file parsing
-pillow >= 9.3.0        # Image processing
+numpy >= 1.24.0        # Array operations and linear algebra
+scipy >= 1.10.0        # Sparse matrix solvers
+numba >= 0.57.0        # JIT compilation for performance
+matplotlib >= 3.7.0    # Visualization
+pyyaml >= 6.0          # Configuration file parsing
+pillow >= 9.5.0        # Image processing
+imageio >= 2.30.0      # Video export
 ```
 
 ### Optional Dependencies
 
 ```
-imageio >= 2.22.0      # MP4 video export
-pytest >= 7.0          # Testing framework (dev)
-black                  # Code formatting (dev)
+gmsh >= 4.11.0         # 3D geometry and tetrahedral meshing (fem3d)
+fenics-dolfinx >= 0.8.0# 3D finite-element PDE solver (fem3d)
+ufl >= 2024.1.0        # Unified Form Language (fem3d)
+mpi4py >= 3.1.4        # MPI bindings for parallel/3D runs (fem3d)
+petsc4py >= 3.20.0     # PETSc linear/nonlinear solvers (fem3d)
+pyvista >= 0.42.0      # 3D off-screen visualization and video (fem3d)
+ipywidgets >= 8.0.0    # Interactive notebook widgets (fem3d)
+pytest >= 7.0.0        # Testing framework (dev)
+pytest-cov >= 4.0.0    # Coverage reporting (dev)
+mypy >= 1.5.0          # Static type checking (dev)
+ruff >= 0.1.0          # Linting and formatting (dev)
 ```
 
-Install optional dependencies:
+Install optional dependencies with `uv`:
 ```bash
-pip install mfgames[video]  # Add MP4 support
-pip install mfgames[dev]    # Add development tools
+uv sync --extra fem3d  # Add 3D FEM and PyVista support
+uv sync --group dev    # Add development and testing tools
 ```
 
 ## License
@@ -582,4 +632,4 @@ For questions, bug reports, or feature requests, please open an issue on the rep
 
 ---
 
-**Project Status**: Beta (v0.1.1) — Active development, API subject to change
+**Project Status**: Active development — API subject to change

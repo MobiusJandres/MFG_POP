@@ -19,11 +19,12 @@ render_3d_video_from_trajectories
     supporting single-panel or side-by-side layouts, camera orbit rotation,
     and automatic `.gif` fallback when `.mp4` encoding is unavailable.
 render_3d_video_from_vtx
-    Load saved trajectory arrays from a companion `.npz` archive alongside
-    the exported `.bp` directories and render an off-screen animation.
-render_3d_video_from_solver
-    Extract trajectories directly from an `MFGFEMSolver` instance and render
+    Load saved trajectory arrays for a chosen population (`pop_idx`) from a
+    companion `.npz` archive alongside exported `.bp` directories and render
     an off-screen animation.
+render_3d_video_from_solver
+    Extract trajectories directly from an `MFGFEMSolver` instance for a
+    chosen population (`pop_idx`) and render an off-screen animation.
 """
 
 from __future__ import annotations
@@ -155,6 +156,98 @@ def _compute_gradient_vectors_on_cells(
 
     raw = np.asarray(grad_func.x.array.real[: num_cells * 3], dtype=np.float64)
     return raw.reshape((num_cells, 3)).copy()
+
+
+def _load_population_npz_arrays(
+    data: Any,
+    pop_idx: int,
+    fallback_dt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray | None, np.ndarray | None]:
+    """
+    Extract trajectory arrays for `pop_idx` from a loaded `.npz` archive.
+
+    Supports both multi-population archives written with `pop_{idx}_` prefixes
+    (`pop_{idx}_m_cell_traj`, `pop_{idx}_u_cell_traj`, `pop_{idx}_neg_grad_traj`,
+    and optional `pop_{idx}_goal_trajectories` / `pop_{idx}_goal_saturated`) and
+    single-population archives using top-level keys (`m_cell_traj`,
+    `u_cell_traj`, `neg_grad_traj`, and optional `goal_trajectories` /
+    `goal_saturated`).
+
+    Parameters
+    ----------
+    data : NpzFile
+        Open NumPy `.npz` archive object returned by `np.load(...)`.
+    pop_idx : int
+        Zero-based population index to load.
+    fallback_dt : float
+        Fallback time step in seconds if `dt` is absent from the archive.
+
+    Returns
+    -------
+    m_cell_traj : ndarray of shape `(n_frames, num_cells)`
+        Cell-wise density trajectory for population `pop_idx`.
+    u_cell_traj : ndarray of shape `(n_frames, num_cells)`
+        Cell-wise value-function trajectory for population `pop_idx`.
+    neg_grad_traj : ndarray of shape `(n_frames, num_cells, 3)`
+        Cell-wise `-grad(u)` velocity trajectory for population `pop_idx`.
+    npz_dt : float
+        Simulation time step in seconds.
+    goal_trajs : ndarray or None
+        Optional goal coordinates across frames for population `pop_idx`.
+    goal_sat : ndarray or None
+        Optional boolean goal saturation flags across frames for population
+        `pop_idx`.
+
+    Raises
+    ------
+    KeyError
+        If neither the `pop_{pop_idx}_*` keys nor the legacy top-level keys
+        exist in the `.npz` archive.
+    """
+    prefix = f"pop_{pop_idx}_"
+    m_key = f"{prefix}m_cell_traj"
+    u_key = f"{prefix}u_cell_traj"
+    g_key = f"{prefix}neg_grad_traj"
+
+    if m_key in data and u_key in data and g_key in data:
+        m_cell_traj = np.asarray(data[m_key], dtype=np.float64)
+        u_cell_traj = np.asarray(data[u_key], dtype=np.float64)
+        neg_grad_traj = np.asarray(data[g_key], dtype=np.float64)
+        gt_key = f"{prefix}goal_trajectories"
+        gs_key = f"{prefix}goal_saturated"
+        goal_trajs = (
+            np.asarray(data[gt_key], dtype=np.float64) if gt_key in data else None
+        )
+        goal_sat = np.asarray(data[gs_key], dtype=bool) if gs_key in data else None
+    elif "m_cell_traj" in data and "u_cell_traj" in data and "neg_grad_traj" in data:
+        if pop_idx != 0:
+            logger.warning(
+                "Archive contains single-population keys only; using top-level "
+                "arrays for requested pop_idx=%d.",
+                pop_idx,
+            )
+        m_cell_traj = np.asarray(data["m_cell_traj"], dtype=np.float64)
+        u_cell_traj = np.asarray(data["u_cell_traj"], dtype=np.float64)
+        neg_grad_traj = np.asarray(data["neg_grad_traj"], dtype=np.float64)
+        goal_trajs = (
+            np.asarray(data["goal_trajectories"], dtype=np.float64)
+            if "goal_trajectories" in data
+            else None
+        )
+        goal_sat = (
+            np.asarray(data["goal_saturated"], dtype=bool)
+            if "goal_saturated" in data
+            else None
+        )
+    else:
+        raise KeyError(
+            f"Could not find trajectory keys for pop_idx={pop_idx} "
+            f"(expected '{m_key}', '{u_key}', '{g_key}' or top-level "
+            f"'m_cell_traj', 'u_cell_traj', 'neg_grad_traj')."
+        )
+
+    npz_dt = float(data["dt"]) if "dt" in data else fallback_dt
+    return m_cell_traj, u_cell_traj, neg_grad_traj, npz_dt, goal_trajs, goal_sat
 
 
 def _populate_scene_panel(
@@ -709,6 +802,7 @@ def render_3d_video_from_vtx(
     density_bp_path: str | Path,
     value_bp_path: str | Path,
     output_file: str | Path,
+    pop_idx: int = 0,
     dt: float = 0.1,
     slice_z: float = 15.0,
     field: str = "density",
@@ -727,10 +821,14 @@ def render_3d_video_from_vtx(
     Render a 3D video from saved simulation outputs on disk.
 
     Verifies that the exported VTX (`.bp`) density and value-function archives
-    exist, then loads pre-extracted trajectory arrays from
+    exist, then loads pre-extracted trajectory arrays for `pop_idx` from
     `trajectory_npz_path` (or `<density_bp_path.parent>/trajectory_data.npz`)
     and delegates rendering to `render_3d_video_from_trajectories`.
 
+    Supports multi-population `.npz` archives containing `pop_{idx}_m_cell_traj`,
+    `pop_{idx}_u_cell_traj`, and `pop_{idx}_neg_grad_traj` (plus optional
+    `pop_{idx}_goal_trajectories` and `pop_{idx}_goal_saturated`), while
+    remaining backward-compatible with single-population top-level keys.
     Because `dolfinx.io` provides `VTXWriter` for ADIOS2/ParaView output rather
     than a `VTXReader` for reading `.bp` time series back into Python, a
     `trajectory_data.npz` archive must be present when rendering from disk
@@ -748,6 +846,9 @@ def render_3d_video_from_vtx(
         Path to the exported `*_value_function.bp` directory.
     output_file : str or Path
         Destination path for the rendered animation (`.mp4` or `.gif`).
+    pop_idx : int, default=0
+        Zero-based population index to load from a multi-population `.npz`
+        archive.
     dt : float, default=0.1
         Fallback time step in seconds if `dt` is not stored inside the `.npz`
         archive.
@@ -774,8 +875,7 @@ def render_3d_video_from_vtx(
     show_centroids : bool, default=True
         If True, draws the swarm center-of-mass trajectory and marker.
     trajectory_npz_path : str or Path, optional
-        Explicit path to a `trajectory_data.npz` file containing `m_cell_traj`,
-        `u_cell_traj`, and `neg_grad_traj`. Defaults to
+        Explicit path to a `trajectory_data.npz` file. Defaults to
         `Path(density_bp_path).parent / "trajectory_data.npz"`.
 
     Returns
@@ -787,6 +887,8 @@ def render_3d_video_from_vtx(
     ------
     FileNotFoundError
         If `density_bp_path` or `value_bp_path` does not exist.
+    KeyError
+        If the `.npz` archive lacks trajectory arrays for `pop_idx`.
     NotImplementedError
         If no `trajectory_data.npz` file is available to supply the trajectory
         arrays (since `dolfinx.io` lacks a `VTXReader`).
@@ -805,20 +907,14 @@ def render_3d_video_from_vtx(
     )
     if npz_candidate.exists():
         with np.load(npz_candidate) as data:
-            m_cell_traj = np.asarray(data["m_cell_traj"], dtype=np.float64)
-            u_cell_traj = np.asarray(data["u_cell_traj"], dtype=np.float64)
-            neg_grad_traj = np.asarray(data["neg_grad_traj"], dtype=np.float64)
-            npz_dt = float(data["dt"]) if "dt" in data else dt
-            goal_trajs = (
-                np.asarray(data["goal_trajectories"], dtype=np.float64)
-                if "goal_trajectories" in data
-                else None
-            )
-            goal_sat = (
-                np.asarray(data["goal_saturated"], dtype=bool)
-                if "goal_saturated" in data
-                else None
-            )
+            (
+                m_cell_traj,
+                u_cell_traj,
+                neg_grad_traj,
+                npz_dt,
+                goal_trajs,
+                goal_sat,
+            ) = _load_population_npz_arrays(data=data, pop_idx=pop_idx, fallback_dt=dt)
 
         return render_3d_video_from_trajectories(
             csg_domain=csg_domain,
@@ -871,9 +967,9 @@ def render_3d_video_from_solver(
     Extract cell-wise trajectories from an `MFGFEMSolver` and render a video.
 
     Converts each time step's density `m_traj` and value function `u_traj`
-    for population `pop_idx` into per-cell arrays, computes `-grad(u)` at cell
-    midpoints, and forwards any dynamic goal trajectories and saturation flags
-    to `render_3d_video_from_trajectories`.
+    for population `pop_idx` into per-cell arrays, computes `-grad(u)` per
+    cell, and forwards any dynamic goal trajectories and saturation flags to
+    `render_3d_video_from_trajectories`.
 
     Parameters
     ----------

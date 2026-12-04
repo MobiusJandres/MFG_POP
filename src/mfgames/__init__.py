@@ -13,11 +13,11 @@ The library solves the coupled MFG system:
      ∂m/∂t - ν Δm - div(m * DₚH(x, m, ∇u)) = 0  (Kolmogorov-Fokker-Planck)
 
 where:
-    - u(x, t): value function (cost-to-go from position x at time t)
-    - m(x, t): population density distribution
-    - H(x, m, p): congestion-dependent Hamiltonian
-    - ν: diffusion coefficient (0.05 in current implementation)
-    - f(x, m): running cost (distance to goals, interaction penalties)
+- u(x, t): value function (cost-to-go from position x at time t)
+- m(x, t): population density distribution
+- H(x, m, p): congestion-dependent Hamiltonian
+- ν: diffusion coefficient (0.05 in current implementation)
+- f(x, m): running cost (distance to goals, interaction penalties)
 
 The Hamiltonian incorporates congestion effects via:
     H(x, m, p) = -α / (1 + m)^β * |p|²
@@ -26,32 +26,37 @@ where higher density m reduces mobility.
 Core Modules
 ------------
 geometry : Spatial domain and obstacle configuration
-    - MAP2PDE: Parses MovingAI benchmark .map/.scen files into PDE grids
-    - MFGTrafficGeometry: Generates primitive corridor geometries
-    - create_moving_door_mask: Dynamic exit door trajectory generation
+- MAP2PDE: Parses MovingAI benchmark .map/.scen files into PDE grids
+- MFGTrafficGeometry: Generates primitive corridor geometries
+- create_moving_door_mask: Dynamic exit door trajectory generation
 
 objectives : Goal and trajectory management
-    - Goal: Handles stationary goals, prescribed paths, and evasive goals
+- Goal: Handles stationary goals, prescribed paths, and evasive goals
 
 solvers : Low-level PDE time-stepping routines
-    - solveFP_2D: Forward-in-time Fokker-Planck density evolution
-    - solveHJB_withM: Backward-in-time HJB value function solver
+- solveFP_2D: Forward-in-time Fokker-Planck density evolution
+- solveHJB_withM: Backward-in-time HJB value function solver
 
 numerics : Numba-JIT compiled finite difference operators
-    - compute_FP_matrix_entries: Sparse matrix assembly for KFP transport
-    - compute_HJB_matrix_entries: Sparse matrix assembly for HJB linearization
-    - getFnU_2D: Residual computation for Newton iteration
+- compute_FP_matrix_entries: Sparse matrix assembly for KFP transport
+- compute_HJB_matrix_entries: Sparse matrix assembly for HJB linearization
+- getFnU_2D: Residual computation for Newton iteration
 
 problem : High-level object-oriented solver interfaces
-    - Population: Per-population configuration and state container
-    - MFGSolver: Generalized N-population solver
-    - MFG2PopSolver: Backward-compatible 2-population competitive solver
-    - MFGShadowLeaderSolver: Best-response solver with frozen leader trajectories
+- Population: Per-population configuration and state container
+- MFGSolver: Generalized N-population solver
+- MFG2PopSolver: Backward-compatible 2-population competitive solver
+- MFGShadowLeaderSolver: Best-response solver with frozen leader trajectories
 
 plotting : Visualization and animation utilities
-    - MFGPlotter: Snapshot dashboards, time-lapse PNGs, GIF/MP4 export
-    - plot_snapshot: Single timestep density + value heatmap
-    - plot_progression: Multi-snapshot time evolution visualization
+- MFGPlotter: Snapshot dashboards, time-lapse PNGs, GIF/MP4 export
+- plot_snapshot: Single timestep density + value heatmap
+- plot_progression: Multi-snapshot time evolution visualization
+
+video_3d : Off-screen 3D trajectory video rendering (optional 3D / PyVista stack)
+- render_3d_video_from_trajectories: Render 3D animations from pre-extracted cell arrays
+- render_3d_video_from_vtx: Render 3D animations from saved .bp / .npz trajectory outputs
+- render_3d_video_from_solver: Extract and render 3D animations from an MFGFEMSolver
 
 Typical Usage
 -------------
@@ -135,8 +140,8 @@ Performance Considerations
 References
 ----------
 Mathematical formulation detailed in:
-    - MFG_Traffic_numba.md (repository documentation)
-    - notes.tex (LaTeX mathematical derivations)
+- MFG_Traffic_numba.md (repository documentation)
+- notes.tex (LaTeX mathematical derivations)
 
 Package Structure
 -----------------
@@ -147,7 +152,8 @@ mfgames/
 ├── solvers.py        : Time-stepping routines for HJB/KFP
 ├── numerics.py       : JIT-compiled finite difference operators
 ├── problem.py        : Object-oriented multi-population solvers
-└── plotting.py       : Visualization and animation tools
+├── plotting.py       : Visualization and animation tools
+└── video_3d.py       : Off-screen 3D trajectory video rendering
 
 See Also
 --------
@@ -185,4 +191,19 @@ else:
         "CSGDomain3D",
         "MFGFEMSolver",
         "MFGPlotter3D",
+    ])
+
+try:
+    from .video_3d import (
+        render_3d_video_from_solver,
+        render_3d_video_from_trajectories,
+        render_3d_video_from_vtx,
+    )
+except ImportError:
+    pass
+else:
+    __all__.extend([
+        "render_3d_video_from_solver",
+        "render_3d_video_from_trajectories",
+        "render_3d_video_from_vtx",
     ])
